@@ -225,18 +225,21 @@ class PrinterAgentMixin:
         model_id_provider: Callable[[], str] | None = None,
         orca_pa_module: Any | None = None,
         status_poll_interval: float = 2.5,
+        max_reconnect_backoff: float = 30.0,
     ) -> None:
         self._controller_provider = controller_provider
         self._camera_url_provider = camera_url_provider
         self._model_id_provider = model_id_provider
         self._orca_pa = orca_pa_module
         self._status_poll_interval = max(0.2, float(status_poll_interval))
+        self._max_reconnect_backoff = max(self._status_poll_interval, float(max_reconnect_backoff))
 
         self._state_lock = threading.RLock()
         self._trace_lock = threading.Lock()
         self._callbacks: dict[str, Any] = {}
         self._selected_machine: str = ""
         self._connected_dev_id: str = ""
+        self._is_printer_connected: bool = False
         self._stop_event = threading.Event()
         self._status_thread: threading.Thread | None = None
 
@@ -435,6 +438,7 @@ class PrinterAgentMixin:
             self._stop_event.set()
             self._connected_dev_id = dev_id
             self._selected_machine = dev_id
+            self._is_printer_connected = False
             self._stop_event = threading.Event()
             stop_event = self._stop_event
             self._status_thread = threading.Thread(
@@ -450,32 +454,59 @@ class PrinterAgentMixin:
         with self._state_lock:
             self._stop_event.set()
             self._connected_dev_id = ""
+            self._is_printer_connected = False
         return BAMBU_NETWORK_SUCCESS
 
-    def _status_loop(self, dev_id: str, stop_event: threading.Event) -> None:
+    def _is_known_offline(self) -> bool:
+        """Return True when a connection session is active but the printer is currently unreachable."""
         with self._state_lock:
-            local_connect_fn = self._callbacks.get("local_connect")
-            connected_fn = self._callbacks.get("printer_connected")
+            return bool(self._connected_dev_id) and not self._is_printer_connected
 
-        if callable(local_connect_fn):
-            self._dispatch_on_main(lambda: local_connect_fn(BAMBU_NETWORK_SUCCESS, dev_id, ""))
-        if callable(connected_fn):
-            self._dispatch_on_main(lambda: connected_fn(dev_id))
+    def _status_loop(self, dev_id: str, stop_event: threading.Event) -> None:
+        notified_connected = False
+        consecutive_failures = 0
 
         while not stop_event.is_set():
             ctrl = self._get_controller()
+            connected_now = False
             if ctrl is not None:
                 try:
                     status = ctrl.get_printer_status()
-                    payload = build_push_status_payload(
-                        status,
-                        speed_percent=getattr(ctrl, "_last_print_speed", 100),
-                        fan_on=getattr(ctrl, "_last_fan_on", None),
-                    )
-                    self._emit_local_message(dev_id, payload)
+                    if status.get("connected"):
+                        connected_now = True
+                        consecutive_failures = 0
+                        with self._state_lock:
+                            self._is_printer_connected = True
+                            local_connect_fn = self._callbacks.get("local_connect")
+                            connected_fn = self._callbacks.get("printer_connected")
+                        if not notified_connected:
+                            notified_connected = True
+                            if callable(local_connect_fn):
+                                self._dispatch_on_main(
+                                    lambda fn=local_connect_fn: fn(BAMBU_NETWORK_SUCCESS, dev_id, "")
+                                )
+                            if callable(connected_fn):
+                                self._dispatch_on_main(lambda fn=connected_fn: fn(dev_id))
+                        payload = build_push_status_payload(
+                            status,
+                            speed_percent=getattr(ctrl, "_last_print_speed", 100),
+                            fan_on=getattr(ctrl, "_last_fan_on", None),
+                        )
+                        self._emit_local_message(dev_id, payload)
                 except Exception as exc:
                     logger.debug("PrinterAgent status poll failed: %s", exc)
-            stop_event.wait(self._status_poll_interval)
+
+            if connected_now:
+                wait_sec = self._status_poll_interval
+            else:
+                with self._state_lock:
+                    self._is_printer_connected = False
+                consecutive_failures += 1
+                wait_sec = min(
+                    self._max_reconnect_backoff,
+                    self._status_poll_interval * (2 ** min(consecutive_failures - 1, 4)),
+                )
+            stop_event.wait(wait_sec)
 
     # ------------------------------------------------------------------
     # Camera & Filament Capabilities
@@ -507,6 +538,8 @@ class PrinterAgentMixin:
         self, dev_id: str, temp: int, sequence_id: int, lan_mode: bool
     ) -> int:
         del dev_id, sequence_id, lan_mode
+        if self._is_known_offline():
+            return BAMBU_NETWORK_ERR_CONNECTION_TO_PRINTER_FAILED
         ctrl = self._get_controller()
         if ctrl is None:
             return BAMBU_NETWORK_ERR_INVALID_HANDLE
@@ -526,6 +559,8 @@ class PrinterAgentMixin:
         lan_mode: bool,
     ) -> int:
         del dev_id, supports_mqtt_bed_ctrl, sequence_id, lan_mode
+        if self._is_known_offline():
+            return BAMBU_NETWORK_ERR_CONNECTION_TO_PRINTER_FAILED
         ctrl = self._get_controller()
         if ctrl is None:
             return BAMBU_NETWORK_ERR_INVALID_HANDLE
@@ -551,6 +586,8 @@ class PrinterAgentMixin:
         logger.info("PrinterAgent command_go_home called (is_printing=%s)", is_printing)
         if is_printing:
             return ORCA_NETWORK_ERR_CAP_NOT_AVAILABLE
+        if self._is_known_offline():
+            return BAMBU_NETWORK_ERR_CONNECTION_TO_PRINTER_FAILED
         ctrl = self._get_controller()
         if ctrl is None:
             return BAMBU_NETWORK_ERR_INVALID_HANDLE
@@ -578,6 +615,8 @@ class PrinterAgentMixin:
         ax = str(axis or "").strip().upper()
         if ax not in {"X", "Y", "Z"}:
             return ORCA_NETWORK_ERR_CAP_NOT_AVAILABLE
+        if self._is_known_offline():
+            return BAMBU_NETWORK_ERR_CONNECTION_TO_PRINTER_FAILED
         ctrl = self._get_controller()
         if ctrl is None:
             return BAMBU_NETWORK_ERR_INVALID_HANDLE
@@ -625,6 +664,9 @@ class PrinterAgentMixin:
                 },
             )
             return BAMBU_NETWORK_SUCCESS
+
+        if self._is_known_offline():
+            return BAMBU_NETWORK_ERR_CONNECTION_TO_PRINTER_FAILED
 
         system_obj = req.get("system")
         if isinstance(system_obj, dict) and system_obj.get("command") == "ledctrl":

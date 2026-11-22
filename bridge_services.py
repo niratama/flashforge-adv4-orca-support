@@ -453,6 +453,8 @@ class CameraRelay:
 class BackgroundMonitor:
     """Periodically records temperature history and triggers automatic camera snapshots."""
 
+    MAX_FAILURE_BACKOFF_SECONDS = 30.0
+
     def __init__(
         self,
         ff_client: Any,
@@ -467,11 +469,15 @@ class BackgroundMonitor:
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
         self._last_is_printing: bool = False
+        self._consecutive_failures: int = 0
+        self._next_poll_at: float = 0.0
 
     def observe_status(self, status: dict[str, Any]) -> None:
         """Update temperature history and printing state from a fresh status response."""
         self._temp_history.record(status)
         if status.get("connected"):
+            self._consecutive_failures = 0
+            self._next_poll_at = 0.0
             machine_status = str(status.get("machine_status") or "").upper()
             progress = status.get("progress") or {}
             self._last_is_printing = bool(
@@ -504,15 +510,25 @@ class BackgroundMonitor:
 
     def _run_loop(self) -> None:
         while not self._stop_event.is_set():
-            try:
-                if self._temp_history.needs_sample():
+            now = time.monotonic()
+            if now >= self._next_poll_at and self._temp_history.needs_sample():
+                try:
                     status = self._ff_client.get_full_status()
                     self.observe_status(status)
-            except Exception as exc:
-                logger.debug("Background status poll skipped: %s", exc)
-                self._camera_relay.set_auto_snapshot_active(
-                    self._snapshot_manager.enabled and not self._snapshot_manager.only_while_printing
-                )
+                except Exception as exc:
+                    self._consecutive_failures += 1
+                    backoff = min(
+                        self.MAX_FAILURE_BACKOFF_SECONDS,
+                        2.0 * (2 ** min(self._consecutive_failures - 1, 4)),
+                    )
+                    self._next_poll_at = time.monotonic() + backoff
+                    logger.debug(
+                        "Background status poll skipped (backoff %.1fs): %s", backoff, exc
+                    )
+                    self._camera_relay.set_auto_snapshot_active(
+                        self._snapshot_manager.enabled
+                        and not self._snapshot_manager.only_while_printing
+                    )
 
             should_record = self._snapshot_manager.enabled and (
                 not self._snapshot_manager.only_while_printing or self._last_is_printing

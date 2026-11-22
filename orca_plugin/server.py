@@ -200,6 +200,12 @@ def _make_handler(
 
             if path == "/api/camera/stream":
                 self.close_connection = True
+                if controller.camera_relay.get_latest_frame(wait_timeout=2.5) is None:
+                    self._send_json(
+                        HTTPStatus.SERVICE_UNAVAILABLE,
+                        {"ok": False, "error": "Camera stream unavailable"},
+                    )
+                    return
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
                 self.send_header("Cache-Control", "no-store")
@@ -440,6 +446,14 @@ def _make_camera_relay_handler(controller: BridgeController) -> type[BaseHTTPReq
 
             if path == "/api/camera/stream":
                 self.close_connection = True
+                if controller.camera_relay.get_latest_frame(wait_timeout=2.5) is None:
+                    body = b'{"ok":false,"error":"Camera stream unavailable"}'
+                    self.send_response(HTTPStatus.SERVICE_UNAVAILABLE)
+                    self.send_header("Content-Type", "application/json; charset=utf-8")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
                 self.send_header("Cache-Control", "no-store")

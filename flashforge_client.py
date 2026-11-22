@@ -724,6 +724,7 @@ class FlashforgeClient:
         with self._lock:
             last_error: FlashforgeError | None = None
             for attempt in range(2):
+                had_session = self._sock is not None and self._session_active
                 try:
                     self._ensure_connected()
                     if not quiet:
@@ -735,10 +736,11 @@ class FlashforgeClient:
                     return resp
                 except FlashforgeError as exc:
                     last_error = exc
-                    logger.warning("Command %s failed (attempt %d/2): %s", cmd, attempt + 1, exc)
                     self._close_socket()
-                    if attempt == 1:
+                    if not had_session or attempt == 1:
+                        logger.warning("Command %s failed: %s", cmd, exc)
                         break
+                    logger.warning("Command %s failed on existing session (retrying once): %s", cmd, exc)
             raise last_error or FlashforgeError("Unknown communication error.")
 
     # ------------------------------------------------------------------

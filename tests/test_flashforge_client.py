@@ -398,6 +398,20 @@ class TestFlashforgeClient(unittest.TestCase):
         with self.assertRaises(FlashforgeError):
             bad_client.get_temperatures()
 
+    def test_send_command_does_not_retry_failed_initial_connect(self) -> None:
+        bad_client = FlashforgeClient("127.0.0.1", port=1, timeout=0.5)
+        attempts = 0
+
+        def _failing_connect() -> None:
+            nonlocal attempts
+            attempts += 1
+            raise FlashforgeError("connect timeout")
+
+        bad_client._connect = _failing_connect  # type: ignore[method-assign]
+        with self.assertRaises(FlashforgeError):
+            bad_client.send_command("~M105")
+        self.assertEqual(attempts, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

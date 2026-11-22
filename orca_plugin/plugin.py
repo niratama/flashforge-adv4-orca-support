@@ -707,6 +707,14 @@ def _stop_bridge() -> None:
 class PagesBridgeMixin:
     """Shared implementation for OrcaSlicer PagesPluginCapabilityBase tab UI."""
 
+    _MAX_CONCURRENT_MESSAGES = 4
+
+    def _ensure_rpc_state(self) -> None:
+        if not hasattr(self, "_rpc_lock"):
+            self._rpc_lock = threading.Lock()
+            self._rpc_semaphore = threading.BoundedSemaphore(self._MAX_CONCURRENT_MESSAGES)
+            self._status_in_flight = False
+
     def get_name(self) -> str:
         return "Adventurer 4"
 
@@ -752,23 +760,79 @@ class PagesBridgeMixin:
             http_base_url=http_base_url,
         )
 
+    def _dispatch_message_async(
+        self,
+        controller: BridgeController,
+        data: dict[str, Any],
+        is_status_poll: bool,
+    ) -> None:
+        try:
+            response = controller.handle_message(data)
+            self.post_message(response)  # type: ignore[attr-defined]
+        except Exception as exc:
+            logger.debug("Pages on_message worker failed: %s", exc)
+            self.post_message(  # type: ignore[attr-defined]
+                {
+                    "id": data.get("id"),
+                    "action": str(data.get("action") or data.get("type") or ""),
+                    "ok": False,
+                    "status": 500,
+                    "data": {"ok": False, "error": str(exc)},
+                }
+            )
+        finally:
+            if is_status_poll:
+                with self._rpc_lock:
+                    self._status_in_flight = False
+            self._rpc_semaphore.release()
+
     def on_message(self, data: Any) -> None:
         if not isinstance(data, dict):
             return
+        self._ensure_rpc_state()
+        action = str(data.get("action") or data.get("type") or "").strip()
         controller = self._get_controller()
         if controller is None:
             self.post_message(  # type: ignore[attr-defined]
                 {
                     "id": data.get("id"),
-                    "action": str(data.get("action") or data.get("type") or ""),
+                    "action": action,
                     "ok": False,
                     "status": 503,
                     "data": {"ok": False, "error": "Bridge controller is not running"},
                 }
             )
             return
-        response = controller.handle_message(data)
-        self.post_message(response)  # type: ignore[attr-defined]
+
+        is_status_poll = action in {"ready", "printer.status"}
+        if is_status_poll:
+            with self._rpc_lock:
+                if self._status_in_flight:
+                    return
+                self._status_in_flight = True
+
+        if not self._rpc_semaphore.acquire(blocking=False):
+            if is_status_poll:
+                with self._rpc_lock:
+                    self._status_in_flight = False
+            self.post_message(  # type: ignore[attr-defined]
+                {
+                    "id": data.get("id"),
+                    "action": action,
+                    "ok": False,
+                    "status": 503,
+                    "data": {"ok": False, "error": "Bridge is busy"},
+                }
+            )
+            return
+
+        worker = threading.Thread(
+            target=self._dispatch_message_async,
+            args=(controller, dict(data), is_status_poll),
+            name=f"ff-pages-rpc-{action or 'msg'}",
+            daemon=True,
+        )
+        worker.start()
 
 
 def _resolve_camera_url_for_agent() -> str:

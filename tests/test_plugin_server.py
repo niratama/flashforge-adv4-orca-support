@@ -218,6 +218,7 @@ class TestPluginBridgeServer(unittest.TestCase):
         self.assertTrue(self.bridge._httpd.daemon_threads)
         self.assertFalse(self.bridge._httpd.block_on_close)
 
+        self.bridge.camera_relay._publish_frame(b"\xff\xd8TEST\xff\xd9")
         resp = urllib.request.urlopen(f"{self.base_url}/api/camera/stream", timeout=2)
         try:
             start = time.monotonic()
@@ -226,6 +227,12 @@ class TestPluginBridgeServer(unittest.TestCase):
             self.assertLess(elapsed, 2.0)
         finally:
             resp.close()
+
+    def test_camera_stream_returns_503_when_upstream_unavailable(self) -> None:
+        self.bridge.camera_relay._opener = MagicMock(side_effect=OSError("offline"))
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(f"{self.base_url}/api/camera/stream", timeout=5)
+        self.assertEqual(ctx.exception.code, 503)
 
     def test_security_cors_origin_api_key_limits_and_html_escape(self) -> None:
         # No wildcard CORS header

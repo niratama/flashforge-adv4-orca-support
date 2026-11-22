@@ -227,6 +227,8 @@ def create_app(
 
     @app.get("/api/camera/stream")
     def camera_stream():
+        if controller.camera_relay.get_latest_frame(wait_timeout=2.5) is None:
+            return jsonify({"ok": False, "error": "Camera stream unavailable"}), 503
         return Response(
             controller.camera_relay.iter_mjpeg_frames(),
             mimetype="multipart/x-mixed-replace; boundary=frame",

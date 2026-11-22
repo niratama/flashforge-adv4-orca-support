@@ -18,11 +18,16 @@ if str(REPO_ROOT / "orca_plugin") not in sys.path:
 
 import plugin as orca_plugin_mod  # noqa: E402
 from bridge_controller import BridgeController  # noqa: E402
-from flashforge_client import FlashforgeClient, FlashforgeTransferCancelledError  # noqa: E402
+from flashforge_client import (  # noqa: E402
+    FlashforgeClient,
+    FlashforgeError,
+    FlashforgeTransferCancelledError,
+)
 from printer_agent import (  # noqa: E402
     AGENT_ID,
     AGENT_NAME,
     BAMBU_NETWORK_ERR_CANCELED,
+    BAMBU_NETWORK_ERR_CONNECTION_TO_PRINTER_FAILED,
     BAMBU_NETWORK_ERR_FILE_NOT_EXIST,
     BAMBU_NETWORK_ERR_INVALID_RESULT,
     BAMBU_NETWORK_SUCCESS,
@@ -455,6 +460,85 @@ class TestPrinterAgent(unittest.TestCase):
             agent.command_axis_control("dev1", "X", 10.0, "bad", 3000, False, True, 1, True),  # type: ignore[arg-type]
             BAMBU_NETWORK_ERR_INVALID_RESULT,
         )
+
+    def test_offline_connect_defers_callbacks_and_rejects_commands_without_blocking(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            online = threading.Event()
+            mock_client = MagicMock(spec=FlashforgeClient)
+
+            def _status_side_effect():
+                if not online.is_set():
+                    raise FlashforgeError("printer powered off")
+                return {
+                    "connected": True,
+                    "machine_status": "READY",
+                    "current_file": None,
+                    "temperatures": {
+                        "nozzle": {"actual": 25.0, "target": 0.0},
+                        "bed": {"actual": 24.0, "target": 0.0},
+                    },
+                    "progress": {"is_printing": False, "percent": 0.0},
+                }
+
+            mock_client.get_full_status.side_effect = _status_side_effect
+            ctrl = BridgeController(
+                config=_sample_config(Path(tmpdir) / "snaps"),
+                base_dir=Path(tmpdir),
+                client=mock_client,
+                start_background=False,
+            )
+            agent = PrinterAgentMixin(
+                controller_provider=lambda: ctrl,
+                status_poll_interval=0.2,
+                max_reconnect_backoff=0.4,
+            )
+
+            local_connect_evt = threading.Event()
+            connected_evt = threading.Event()
+            msg_evt = threading.Event()
+            agent.set_on_local_connect_fn(lambda state, dev_id, msg: local_connect_evt.set())
+            agent.set_on_printer_connected_fn(lambda dev_id: connected_evt.set())
+            agent.set_on_local_message_fn(lambda dev_id, raw: msg_evt.set())
+
+            self.assertEqual(
+                agent.connect_printer(SimpleNamespace(dev_id="ff_dev_1", host="192.168.1.77")),
+                BAMBU_NETWORK_SUCCESS,
+            )
+            # While offline, neither connect callbacks nor push_status should fire
+            self.assertFalse(local_connect_evt.wait(timeout=0.35))
+            self.assertFalse(connected_evt.is_set())
+            self.assertFalse(msg_evt.is_set())
+
+            # Commands fail fast without touching FlashforgeClient
+            self.assertEqual(
+                agent.command_set_nozzle("ff_dev_1", 200, 1, True),
+                BAMBU_NETWORK_ERR_CONNECTION_TO_PRINTER_FAILED,
+            )
+            self.assertEqual(
+                agent.command_set_bed("ff_dev_1", 60, False, 2, True),
+                BAMBU_NETWORK_ERR_CONNECTION_TO_PRINTER_FAILED,
+            )
+            self.assertEqual(
+                agent.command_go_home("ff_dev_1", False, False, 3, True),
+                BAMBU_NETWORK_ERR_CONNECTION_TO_PRINTER_FAILED,
+            )
+            self.assertEqual(
+                agent.send_message_to_printer(
+                    "ff_dev_1", json.dumps({"print": {"command": "pause"}}), 0, 0
+                ),
+                BAMBU_NETWORK_ERR_CONNECTION_TO_PRINTER_FAILED,
+            )
+            mock_client.set_nozzle_temp.assert_not_called()
+            mock_client.set_bed_temp.assert_not_called()
+            mock_client.home_axes.assert_not_called()
+            mock_client.pause_print.assert_not_called()
+
+            # Once printer powers on, connect callbacks and push_status fire
+            online.set()
+            self.assertTrue(local_connect_evt.wait(timeout=2.0))
+            self.assertTrue(connected_evt.wait(timeout=2.0))
+            self.assertTrue(msg_evt.wait(timeout=2.0))
+            self.assertEqual(agent.disconnect_printer(), BAMBU_NETWORK_SUCCESS)
 
 
 if __name__ == "__main__":

@@ -2,6 +2,8 @@
 
 import importlib
 import sys
+import threading
+import time
 import types
 import unittest
 from pathlib import Path
@@ -18,9 +20,11 @@ from server import render_dashboard_html  # noqa: E402
 class _FakePagesCapability(orca_plugin_mod.PagesBridgeMixin):
     def __init__(self) -> None:
         self.posted: list[dict] = []
+        self.posted_event = threading.Event()
 
     def post_message(self, data: dict) -> None:
         self.posted.append(data)
+        self.posted_event.set()
 
 
 class TestPluginPagesCapability(unittest.TestCase):
@@ -73,6 +77,7 @@ class TestPluginPagesCapability(unittest.TestCase):
             self.assertIn('const HTTP_BASE_URL = "http://127.0.0.1:5432";', html)
 
             cap.on_message({"id": 42, "action": "printer.status"})
+            self.assertTrue(cap.posted_event.wait(timeout=2.0))
             mock_bridge.controller.handle_message.assert_called_once_with(
                 {"id": 42, "action": "printer.status"}
             )
@@ -85,6 +90,44 @@ class TestPluginPagesCapability(unittest.TestCase):
             self.assertEqual(len(cap.posted), 1)
         finally:
             orca_plugin_mod._bridge_instance = prev
+
+    def test_pages_mixin_on_message_is_non_blocking_and_deduplicates_status_poll(self) -> None:
+        release = threading.Event()
+        started = threading.Event()
+        calls = 0
+
+        def slow_handle(msg: dict) -> dict:
+            nonlocal calls
+            calls += 1
+            started.set()
+            release.wait(timeout=2.0)
+            return {
+                "id": msg.get("id"),
+                "action": msg.get("action"),
+                "ok": True,
+                "status": 200,
+                "data": {"connected": False},
+            }
+
+        mock_ctrl = MagicMock()
+        mock_ctrl.handle_message.side_effect = slow_handle
+
+        cap = _FakePagesCapability()
+        cap._get_controller = lambda: mock_ctrl  # type: ignore[method-assign]
+
+        t0 = time.monotonic()
+        cap.on_message({"id": 1, "action": "printer.status"})
+        elapsed = time.monotonic() - t0
+        self.assertLess(elapsed, 0.2)
+        self.assertTrue(started.wait(timeout=1.0))
+
+        # Second overlapping status poll should be deduplicated while first is in flight
+        cap.on_message({"id": 2, "action": "printer.status"})
+        release.set()
+        self.assertTrue(cap.posted_event.wait(timeout=2.0))
+        self.assertEqual(calls, 1)
+        self.assertEqual(len(cap.posted), 1)
+        self.assertEqual(cap.posted[0]["id"], 1)
 
     def test_pages_mixin_on_message_when_bridge_unavailable(self) -> None:
         cap = _FakePagesCapability()
