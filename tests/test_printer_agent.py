@@ -29,6 +29,7 @@ from printer_agent import (  # noqa: E402
     BAMBU_NETWORK_ERR_CANCELED,
     BAMBU_NETWORK_ERR_CONNECTION_TO_PRINTER_FAILED,
     BAMBU_NETWORK_ERR_FILE_NOT_EXIST,
+    BAMBU_NETWORK_ERR_INVALID_HANDLE,
     BAMBU_NETWORK_ERR_INVALID_RESULT,
     BAMBU_NETWORK_SUCCESS,
     ORCA_NETWORK_ERR_CAP_NOT_AVAILABLE,
@@ -375,8 +376,20 @@ class TestPrinterAgent(unittest.TestCase):
             )
             self.assertEqual(rc_missing, BAMBU_NETWORK_ERR_FILE_NOT_EXIST)
 
+            # Audit permission denial returns INVALID_HANDLE cleanly
+            import printer_agent as pa_mod
+
+            orig_extract = pa_mod.extract_gcode_from_file
+            pa_mod.extract_gcode_from_file = MagicMock(side_effect=PermissionError("audit denied"))
+            try:
+                rc_perm = agent.start_local_print(params, None, None)
+            finally:
+                pa_mod.extract_gcode_from_file = orig_extract
+            self.assertEqual(rc_perm, BAMBU_NETWORK_ERR_INVALID_HANDLE)
+
     def test_registers_printer_agent_when_orca_printer_agent_present(self) -> None:
         registered: list[type] = []
+        perm_calls: list[dict] = []
 
         class _Base:
             pass
@@ -411,7 +424,7 @@ class TestPrinterAgent(unittest.TestCase):
             FilamentSyncMode=SimpleNamespace(None_=0),
         )
         fake_orca.register_capability = lambda cap_cls: registered.append(cap_cls)
-        fake_orca.request_permissions = lambda **kwargs: None
+        fake_orca.request_permissions = lambda **kwargs: perm_calls.append(kwargs)
 
         orig_orca = sys.modules.get("orca")
         sys.modules["orca"] = fake_orca
@@ -426,6 +439,9 @@ class TestPrinterAgent(unittest.TestCase):
                 reloaded._start_bridge = orig_start
 
             self.assertIn(reloaded.FlashforgePrinterAgent, registered)
+            self.assertTrue(perm_calls)
+            fs_read = perm_calls[0].get("fs_read", [])
+            self.assertIn(str(reloaded._resolve_temp_dir() / "*"), fs_read)
             agent_instance = reloaded.FlashforgePrinterAgent()
             info = agent_instance.get_agent_info()
             self.assertEqual(info.id, AGENT_ID)

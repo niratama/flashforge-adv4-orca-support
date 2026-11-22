@@ -14,6 +14,7 @@ import atexit
 import copy
 import json
 import logging
+import os
 import sys
 import threading
 from pathlib import Path
@@ -22,6 +23,15 @@ from typing import Any
 PLUGIN_ID = "flashforge-adv4-bridge"
 PLUGIN_DIR = Path(__file__).resolve().parent
 LIB_DIR = PLUGIN_DIR / "lib"
+
+
+def _resolve_temp_dir() -> Path:
+    """Resolve the OS temp directory from environment variables without probing the filesystem."""
+    for env_key in ("TEMP", "TMP", "TMPDIR"):
+        raw = os.environ.get(env_key, "").strip()
+        if raw:
+            return Path(raw)
+    return Path("/tmp")
 
 
 def resolve_plugin_data_dir(plugin_dir: Path = PLUGIN_DIR) -> Path:
@@ -960,8 +970,9 @@ if orca is not None:  # pragma: no cover - exercised inside OrcaSlicer 2.5.0+
                 snapshot_dir = data_dir / snapshot_dir
 
             if hasattr(orca, "request_permissions"):
+                temp_dir = _resolve_temp_dir()
                 perm_kwargs = dict(
-                    fs_read=[str(PLUGIN_DIR)],
+                    fs_read=[str(PLUGIN_DIR), str(temp_dir / "*")],
                     fs_readwrite=[str(snapshot_dir), f"{snapshot_dir}/*"],
                     network_http=[camera_url],
                     network_socket=[

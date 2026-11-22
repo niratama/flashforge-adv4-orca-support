@@ -833,6 +833,14 @@ class PrinterAgentMixin:
                 plate_index=plate_index,
                 project_name=project_name,
             )
+        except PermissionError as exc:
+            logger.error(
+                "PrinterAgent permission denied reading %s (approve OrcaSlicer prompt and retry): %s",
+                source,
+                exc,
+            )
+            self._trace(f"_execute_file_transfer permission denied: source={source!r} err={exc}")
+            return BAMBU_NETWORK_ERR_INVALID_HANDLE
         except (FileNotFoundError, ValueError, zipfile.BadZipFile) as exc:
             logger.error("PrinterAgent failed to read %s: %s", source, exc)
             return BAMBU_NETWORK_ERR_FILE_NOT_EXIST
