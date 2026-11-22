@@ -28,12 +28,15 @@ flashforge-adv4-orca-support/
 │   ├── plugin.py           # エントリポイント（Script / Pages / PrinterAgent / Config UI）
 │   ├── printer_agent.py    # OrcaSlicer PrinterAgentBase ネイティブ実装
 │   └── server.py           # 標準ライブラリ HTTP ブリッジ & 動的ポート CameraRelayServer
+├── PROFILES.md             # Flash Studio / FlashPrint 5 プロファイル変換ガイド
 ├── PROTOCOL.md             # Adventurer 4 TCP 通信仕様メモ
 ├── pyproject.toml          # プロジェクト定義 & 依存パッケージ (uv)
 ├── uv.lock                 # ロックファイル
 ├── scripts/
-│   ├── build_orca_plugin.py # dist/flashforge_adv4_bridge/ 生成スクリプト
-│   └── tcp_proxy.py        # TCP 8899 通信解析用プロキシ
+│   ├── build_orca_plugin.py            # dist/flashforge_adv4_bridge/ 生成スクリプト
+│   ├── convert_flashprint_profiles.py  # FlashPrint 5 profile.dat → OrcaSlicer 変換
+│   ├── convert_flashstudio_filaments.py # Flash Studio フィラメント → OrcaSlicer 変換
+│   └── tcp_proxy.py                    # TCP 8899 通信解析用プロキシ
 ├── templates/
 │   └── index.html          # Device (Web) / Adventurer 4 タブ用ダッシュボード UI
 └── tests/
@@ -215,7 +218,13 @@ uv run python -B scripts/tcp_proxy.py --target-host 192.168.1.25 | tee tmp/proxy
 1. Adventurer 4 の制御セッション（`~M601 S1`）は 1 接続限定のため、実行前に `app.py` を停止してください。
 2. FlashPrint の接続先 IP に `127.0.0.1`（Windows から WSL の `127.0.0.1:8899` に繋がらない場合は `ip addr` で確認した WSL の IP）を指定して操作します。
 
-## 6. AI エージェント用開発スキル（`.agents/skills/orca-plugin-dev/`）
+## 6. Flash Studio / FlashPrint 5 プロファイル変換スクリプト
+
+Flash Studio Desktop（旧 Orca-Flashforge）の FlashForge 製フィラメント 49 銘柄、および FlashPrint 5（`profile.dat`）の Adventurer 4 Series 公式プロファイル（フィラメント＋プロセス）を OrcaSlicer 2.5 系へ変換するスクリプトを同梱しています。
+
+使い方・変換仕様・OrcaSlicer へのインポート手順は [PROFILES.md](PROFILES.md) を参照してください。
+
+## 7. AI エージェント用開発スキル（`.agents/skills/orca-plugin-dev/`）
 
 OrcaSlicer 2.5.0+ プラグイン開発の公式仕様と、本リポジトリ固有の実装パターンをまとめた AI エージェント向けスキルを同梱しています。対応エージェント（Antigravity 等）で `orca_plugin/` や `scripts/build_orca_plugin.py` の編集を行う際、必要に応じて自動的に参照されます。
 
