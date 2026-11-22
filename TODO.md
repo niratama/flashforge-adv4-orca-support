@@ -113,3 +113,16 @@ OrcaSlicer 2.5.0+ の公式プラグイン仕様（`orca.pages.PagesPluginCapabi
 ### 3. 内部ストレージファイル管理（実機検証済み）
 - [x] `~M661`（内部ファイル一覧取得）・`~M662`（サムネイル取得）の実機応答を検証し、`PROTOCOL.md` に記録する
 - [x] 応答形式が確認できたら、`Adventurer 4` タブから過去アップロード済みファイルの一覧表示・サムネイル表示・再印刷（`~M23`）ができるようにする
+
+---
+
+## 機能拡張 TODO: Timelapse（タイムラプス録画）対応
+
+OrcaSlicer の「Send print job」ダイアログにある `Timelapse: On / Off` トグル（`PrintParams.task_record_timelapse`）と連携し、既存の `CameraRelay` / `BackgroundMonitor` 基盤を使ってタイムラプス録画に対応する。
+
+- [ ] **OrcaSlicer `PrintParams` 連携**: [orca_plugin/printer_agent.py](./orca_plugin/printer_agent.py) の `_execute_file_transfer()` で `task_record_timelapse` を読み取り（実機デバッグログで実パラメータ名・型を確認）、ON かつ印刷開始時にジョブ単位のタイムラプス録画セッションを開始する
+- [ ] **フレーム収集（`bridge_services.py` / `bridge_controller.py`）**: `BackgroundMonitor` を拡張し、`~M27` の `Layer: cur/total` 変化トリガー（または一定秒数間隔）で `CameraRelay` からフレームを取得して `plugin_data/<plugin_id>/timelapses/<job_id>/` に保存する
+- [ ] **動画生成（外部依存ゼロ）**: 印刷完了（`BUILDING_COMPLETED` / 終了検知）時に、Python 標準ライブラリのみで JPEG フレームを MJPEG AVI（`.avi`）コンテナへ書き出す（必要に応じてシステム `ffmpeg` による MP4 変換をオプション化）
+- [ ] **UI 統合**: `Adventurer 4` タブ（`Pages`）および [templates/index.html](./templates/index.html) にタイムラプス一覧・プレビュー／保存・削除 UI を追加する
+- [ ] **（任意調査）本体ネイティブ機能の検証**: FlashPrint 送信時にタイムラプス関連の TCP `8899` コマンドや `.gx` ヘッダフラグが存在するか [scripts/tcp_proxy.py](./scripts/tcp_proxy.py) で確認する
+
