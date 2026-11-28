@@ -9,6 +9,8 @@ __pycache__/
 dist/
 config.json
 snapshots/
+runs/
+out/
 tmp/
 *.log
 

@@ -17,22 +17,25 @@ Flashforge Adventurer 4 を OrcaSlicer から制御・監視するための軽�
 flashforge-adv4-orca-support/
 ├── .agents/
 │   └── skills/
-│       └── orca-plugin-dev/ # OrcaSlicer プラグイン開発用 AI エージェントスキル
+│       ├── adv4-print-tuning/ # OrcaSlicer CLI + ADV4 AI プリント調整用スキル
+│       └── orca-plugin-dev/   # OrcaSlicer プラグイン開発用 AI エージェントスキル
 ├── app.py                  # Flask Web サーバー & OctoPrint 互換 API
 ├── bridge_controller.py    # Web/Plugin 共通コントローラー & 設定・セキュリティ検証
 ├── bridge_services.py      # カメラ中継・静止画保存・温度履歴（標準ライブラリのみ）
-├── config-example.json     # プリンター・カメラ・履歴・サーバー設定テンプレート
+├── config-example.json     # プリンター・カメラ・履歴・サーバー・CLI 設定テンプレート
 ├── flashforge_client.py    # Flashforge TCP (8899) クライアント
 ├── orca_plugin/            # OrcaSlicer 2.5.0+ 用ゼロ依存プラグイン
 │   ├── orca-plugin.json
 │   ├── plugin.py           # エントリポイント（Script / Pages / PrinterAgent / Config UI）
 │   ├── printer_agent.py    # OrcaSlicer PrinterAgentBase ネイティブ実装
 │   └── server.py           # 標準ライブラリ HTTP ブリッジ & 動的ポート CameraRelayServer
+├── profiles/               # CLI 向けベースプロファイル（Adventurer 4 マシン定義等）
 ├── PROFILES.md             # Flash Studio / FlashPrint 5 プロファイル変換ガイド
 ├── PROTOCOL.md             # Adventurer 4 TCP 通信仕様メモ
 ├── pyproject.toml          # プロジェクト定義 & 依存パッケージ (uv)
 ├── uv.lock                 # ロックファイル
 ├── scripts/
+│   ├── adv4_cli.py                     # Linux CLI 向けスライス・送信・AI調整ツール
 │   ├── build_orca_plugin.py            # dist/flashforge_adv4_bridge/ 生成スクリプト
 │   ├── convert_flashprint_profiles.py  # FlashPrint 5 profile.dat → OrcaSlicer 変換
 │   ├── convert_flashstudio_filaments.py # Flash Studio フィラメント → OrcaSlicer 変換
@@ -224,7 +227,53 @@ Flash Studio Desktop（旧 Orca-Flashforge）の FlashForge 製フィラメン�
 
 使い方・変換仕様・OrcaSlicer へのインポート手順は [PROFILES.md](PROFILES.md) を参照してください。
 
-## 7. AI エージェント用開発スキル（`.agents/skills/orca-plugin-dev/`）
+## 7. Linux CLI でのスライス・送信・AIプリント調整（`scripts/adv4_cli.py`）
+
+OrcaSlicer の標準 CLI（`orca-slicer`）と既存の `flashforge_client.py` を組み合わせ、GUI やプラグインを使わずに Linux ターミナルや AI エージェント（Antigravity 等）から **テスト造形 → 写真確認 → 差分調整 → 再スライス → ADV4 送信** を回せるゼロ依存 CLI を同梱しています。
+
+### 前提（Linux 側への OrcaSlicer 導入）
+
+GitHub Releases から Linux 版 OrcaSlicer（AppImage 等）を取得し、`orca-slicer` として実行できるようにするか、`ORCA_SLICER_BIN` 環境変数／`--orca-bin` オプションでパスを指定してください。GUI のないヘッドレス環境でディスプレイが必要な場合は `xvfb` を導入して `--xvfb` を付与します。
+
+### 基本的な使い方
+
+```bash
+# 1. 利用可能なベースプロファイルを検索
+python3 scripts/adv4_cli.py profiles --search PLA
+
+# 2. 調整用テストモデル（糸引きタワー / 20mmキューブ / オーバーハング / 1層目パッチ）を生成
+python3 scripts/adv4_cli.py test-model --kind retraction --out out/test_retraction.stl
+
+# 3. 初期設定でスライス（--dry-run でコマンド確認、--send / --start でそのまま ADV4 へ送信可）
+python3 scripts/adv4_cli.py slice out/test_retraction.stl \
+  --machine "profiles/machine/Flashforge Adventurer 4 0.4 nozzle.json" \
+  --process "dist/flashprint-adv4-orcaslicer/process/0.20mm FP5 Adv4 0.4mm PLA Standard.json" \
+  --filament "dist/flashprint-adv4-orcaslicer/filament/FP5 Adv4 0.4mm PLA.json" \
+  --tag init
+
+# 4. 印刷結果の写真を見て前回設定を引き継ぎながら差分調整
+python3 scripts/adv4_cli.py slice \
+  --from-run runs/20261129_003500_init \
+  --set nozzle_temperature=205 \
+  --set filament_retraction_length=6.0 \
+  --tag iter2
+
+# 5. 調整が完了したら OrcaSlicer GUI でも使えるユーザープロファイルとして書き出し
+python3 scripts/adv4_cli.py export-profile \
+  --from-run runs/20261129_004500_iter2 \
+  --name "Adv4 0.4mm PLA Tuned"
+
+# その他: 単体送信・内蔵カメラ撮影・状態確認・制御（全コマンド --json 対応）
+python3 scripts/adv4_cli.py send runs/.../output/plate_1.gcode --start
+python3 scripts/adv4_cli.py snapshot --led --out snapshots/check.jpg
+python3 scripts/adv4_cli.py status --json
+python3 scripts/adv4_cli.py control led on
+```
+
+- **安全ガード**: 既定でノズル `240℃`・ベッド `110℃` の上限チェックおよび送信前の印刷中チェックを行います（高温ノズル利用時などは `config.json` の `cli.safety` で上限変更可能）。
+- **AI 連携スキル**: `.agents/skills/adv4-print-tuning/SKILL.md` を同梱しており、対応エージェントにフィラメント名と印刷写真を渡すだけで上記フローを実行できます。
+
+## 8. AI エージェント用開発スキル（`.agents/skills/`）
 
 OrcaSlicer 2.5.0+ プラグイン開発の公式仕様と、本リポジトリ固有の実装パターンをまとめた AI エージェント向けスキルを同梱しています。対応エージェント（Antigravity 等）で `orca_plugin/` や `scripts/build_orca_plugin.py` の編集を行う際、必要に応じて自動的に参照されます。
 
