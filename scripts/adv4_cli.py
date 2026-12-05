@@ -41,7 +41,7 @@ from flashforge_client import (  # noqa: E402
 
 def is_print_awaiting_confirmation(status: dict[str, Any]) -> bool:
     """Return True when ADV4 finished a job and awaits touchscreen confirmation."""
-    st = status.get("status") or {}
+    st = status.get("status") if isinstance(status.get("status"), dict) else status
     machine = str(st.get("machine_status") or "").strip().upper()
     move = str(st.get("move_mode") or "").strip().upper()
     prog = status.get("progress") or {}
@@ -57,7 +57,7 @@ def is_actively_printing(status: dict[str, Any]) -> bool:
     """Return True when ADV4 is actively printing or paused mid-job."""
     if is_print_awaiting_confirmation(status):
         return False
-    st = status.get("status") or {}
+    st = status.get("status") if isinstance(status.get("status"), dict) else status
     machine = str(st.get("machine_status") or "").strip().upper()
     move = str(st.get("move_mode") or "").strip().upper()
     if machine in {"BUILDING_FROM_SD", "PAUSED"}:
@@ -96,7 +96,6 @@ _MACHINE_KEY_PREFIXES = (
 _NOZZLE_TEMP_KEYS = {
     "nozzle_temperature",
     "nozzle_temperature_initial_layer",
-    "nozzle_temperature_range_high",
 }
 _BED_TEMP_KEYS = {
     "hot_plate_temp",
@@ -230,7 +229,7 @@ def resolve_repo_path(path_str: str) -> Path:
 def build_client(cfg: dict[str, Any]) -> FlashforgeClient:
     p = cfg["printer"]
     return FlashforgeClient(
-        ip=p["ip"],
+        host=p["ip"],
         port=p["port"],
         timeout=p["timeout"],
         transfer_timeout=p["transfer_timeout"],
@@ -1264,14 +1263,18 @@ def cmd_status(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
         client.close()
 
     temps = status.get("temperatures") or {}
-    t0 = temps.get("T0") or {}
-    bed = temps.get("B") or {}
+    nozzle = temps.get("nozzle") or temps.get("T0") or {}
+    bed = temps.get("bed") or temps.get("B") or {}
     prog = status.get("progress") or {}
-    st = status.get("status") or {}
+    st = status.get("status") if isinstance(status.get("status"), dict) else status
+    nozzle_cur = nozzle.get("actual", nozzle.get("current"))
+    bed_cur = bed.get("actual", bed.get("current"))
+    bytes_done = prog.get("bytes_printed", prog.get("sd_current", 0))
+    bytes_total = prog.get("bytes_total", prog.get("sd_total", 0))
     lines = [
         f"State: {st.get('machine_status', 'UNKNOWN')} | Move: {st.get('move_mode', 'UNKNOWN')}",
-        f"Nozzle: {t0.get('current')} / {t0.get('target')} C | Bed: {bed.get('current')} / {bed.get('target')} C",
-        f"Progress: {prog.get('percent', 0)}% ({prog.get('sd_current', 0)}/{prog.get('sd_total', 0)})",
+        f"Nozzle: {nozzle_cur} / {nozzle.get('target')} C | Bed: {bed_cur} / {bed.get('target')} C",
+        f"Progress: {prog.get('percent', 0)}% ({bytes_done}/{bytes_total})",
         f"File: {st.get('current_file') or '-'}",
     ]
     return _emit(status, args.json, lines)

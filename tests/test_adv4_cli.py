@@ -83,6 +83,9 @@ class TestAdv4CliConfigAndProfiles(unittest.TestCase):
 
             self.assertEqual(cfg["printer"]["ip"], "10.0.0.3")
             self.assertEqual(cfg["cli"]["orca_bin"], "/usr/local/bin/orca-slicer")
+            client = adv4_cli.build_client(cfg)
+            self.assertEqual(client.host, "10.0.0.3")
+            self.assertEqual(client.port, 8899)
 
     def test_discover_profiles_filters_by_type_and_query(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -120,6 +123,17 @@ class TestAdv4CliConfigAndProfiles(unittest.TestCase):
         self.assertEqual(merged["process"]["layer_height"], "0.16")
         self.assertIn("nozzle_temperature", applied["filament"])
         self.assertEqual(adv4_cli.validate_safety(merged), [])
+
+        # Metadata range_high=265 should not trigger violation when print temp is 240
+        abs_merged, _ = adv4_cli.apply_overrides(
+            profiles,
+            {
+                "nozzle_temperature": "240",
+                "nozzle_temperature_initial_layer": "240",
+                "nozzle_temperature_range_high": "265",
+            },
+        )
+        self.assertEqual(adv4_cli.validate_safety(abs_merged, max_nozzle_temp=240.0), [])
 
         unsafe_merged, _ = adv4_cli.apply_overrides(
             profiles, {"nozzle_temperature": "280", "filament_flow_ratio": "2.0"}
@@ -290,8 +304,9 @@ class TestAdv4CliPrinterAndCamera(unittest.TestCase):
 
             fake_client = mock.Mock()
             fake_client.get_full_status.return_value = {
-                "status": {"machine_status": "READY", "move_mode": "READY"},
-                "progress": {"sd_current": 0, "sd_total": 100, "percent": 0.0},
+                "machine_status": "READY",
+                "move_mode": "READY",
+                "progress": {"bytes_printed": 0, "bytes_total": 100, "percent": 0.0},
             }
             fake_client.send_file.return_value = "part.gx"
 
@@ -312,11 +327,9 @@ class TestAdv4CliPrinterAndCamera(unittest.TestCase):
             # Busy printer should fail safely and still close client
             fake_client.reset_mock()
             fake_client.get_full_status.return_value = {
-                "status": {
-                    "machine_status": "BUILDING_FROM_SD",
-                    "move_mode": "MOVING",
-                },
-                "progress": {"sd_current": 20, "sd_total": 100, "percent": 20.0},
+                "machine_status": "BUILDING_FROM_SD",
+                "move_mode": "MOVING",
+                "progress": {"bytes_printed": 20, "bytes_total": 100, "percent": 20.0},
             }
             err_buf = io.StringIO()
             with mock.patch("scripts.adv4_cli.build_client", return_value=fake_client), mock.patch(
