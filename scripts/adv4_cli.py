@@ -8,6 +8,7 @@ Designed for both direct terminal use and AI-assisted iterative print tuning.
 from __future__ import annotations
 
 import argparse
+import base64
 import copy
 import json
 import math
@@ -21,6 +22,7 @@ import time
 import urllib.error
 import urllib.request
 import zipfile
+import zlib
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -660,6 +662,273 @@ def inspect_gcode_metadata(
 
 
 # ---------------------------------------------------------------------------
+# Pure-Python 80x60 isometric G-code thumbnail renderer & injector
+# ---------------------------------------------------------------------------
+
+_GCODE_MOVE_RE = re.compile(r"^(?:N\d+\s+)?G0?1\b(.*)$", re.IGNORECASE)
+_GCODE_COORD_RE = re.compile(r"\b([XYZE])(-?\d+(?:\.\d+)?)\b", re.IGNORECASE)
+_HEX_COLOR_RE = re.compile(r"^#?([0-9a-fA-F]{6})$")
+
+
+def _parse_hex_rgb(color: str | None, default: tuple[int, int, int] = (38, 166, 154)) -> tuple[int, int, int]:
+    if not color:
+        return default
+    m = _HEX_COLOR_RE.match(color.strip())
+    if not m:
+        return default
+    val = m.group(1)
+    return (int(val[0:2], 16), int(val[2:4], 16), int(val[4:6], 16))
+
+
+def _encode_png_rgb(width: int, height: int, rgb: bytearray) -> bytes:
+    """Encode a raw RGB bytearray (width * height * 3) as a standard 24-bit PNG."""
+    def _chunk(tag: bytes, payload: bytes) -> bytes:
+        crc = zlib.crc32(tag + payload) & 0xFFFFFFFF
+        return struct.pack(">I", len(payload)) + tag + payload + struct.pack(">I", crc)
+
+    raw_rows = bytearray()
+    stride = width * 3
+    for y in range(height):
+        raw_rows.append(0)  # filter type 0 (None)
+        start = y * stride
+        raw_rows.extend(rgb[start : start + stride])
+
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + _chunk(b"IHDR", ihdr)
+        + _chunk(b"IDAT", zlib.compress(bytes(raw_rows), level=6))
+        + _chunk(b"IEND", b"")
+    )
+
+
+def render_gcode_thumbnail_png(
+    gcode_text: str,
+    *,
+    width: int = 80,
+    height: int = 60,
+    filament_color: str | None = None,
+    max_segments: int = 60000,
+) -> bytes | None:
+    """Render an isometric 80x60 PNG preview from G-code extrusion moves."""
+    segments: list[tuple[float, float, float, float, float]] = []
+    x = y = z = e = 0.0
+    relative_e = False
+    in_executable = False
+
+    for line in gcode_text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if stripped.startswith(";"):
+            if stripped.startswith("; EXECUTABLE_BLOCK_START"):
+                in_executable = True
+            elif stripped.startswith(";Z:"):
+                try:
+                    z = float(stripped[3:].strip())
+                except ValueError:
+                    pass
+            continue
+
+        code_part = stripped.split(";", 1)[0].strip()
+        if not code_part:
+            continue
+        upper = code_part.upper()
+        if upper.startswith("M82"):
+            relative_e = False
+            continue
+        if upper.startswith("M83"):
+            relative_e = True
+            continue
+        if upper.startswith("G92"):
+            for axis, val in _GCODE_COORD_RE.findall(code_part):
+                if axis.upper() == "E":
+                    e = float(val)
+            continue
+
+        m = _GCODE_MOVE_RE.match(code_part)
+        if not m:
+            continue
+        nx, ny, nz, ne = x, y, z, e
+        has_xy = False
+        has_e = False
+        for axis, val_s in _GCODE_COORD_RE.findall(m.group(1)):
+            a = axis.upper()
+            v = float(val_s)
+            if a == "X":
+                nx = v
+                has_xy = True
+            elif a == "Y":
+                ny = v
+                has_xy = True
+            elif a == "Z":
+                nz = v
+            elif a == "E":
+                ne = (e + v) if relative_e else v
+                has_e = True
+
+        if has_xy and has_e and ne > e + 1e-6 and (in_executable or nz > 0.0):
+            segments.append((x, y, nx, ny, nz))
+        x, y, z, e = nx, ny, nz, ne
+
+    if not segments:
+        return None
+
+    # Downsample uniformly if huge to keep CLI fast
+    if len(segments) > max_segments:
+        step = max(1, len(segments) // max_segments)
+        segments = segments[::step]
+
+    xs = [s[0] for s in segments] + [s[2] for s in segments]
+    ys = [s[1] for s in segments] + [s[3] for s in segments]
+    zs = [s[4] for s in segments]
+    min_x, max_x = min(xs), max(xs)
+    min_y, max_y = min(ys), max(ys)
+    min_z, max_z = min(zs), max(zs)
+    cx = (min_x + max_x) * 0.5
+    cy = (min_y + max_y) * 0.5
+    cz = (min_z + max_z) * 0.5
+    z_span = max(max_z - min_z, 1e-3)
+
+    cos_a = math.cos(math.radians(40.0))
+    sin_a = math.sin(math.radians(40.0))
+    sin_e = math.sin(math.radians(32.0))
+    cos_e = math.cos(math.radians(32.0))
+
+    def _project(px: float, py: float, pz: float) -> tuple[float, float, float]:
+        dx, dy, dz = px - cx, py - cy, pz - cz
+        rx = dx * cos_a - dy * sin_a
+        ry = dx * sin_a + dy * cos_a
+        u = rx
+        v = ry * sin_e + dz * cos_e
+        depth = -ry * cos_e + dz * sin_e
+        return u, v, depth
+
+    # Compute projected 2D bounds (including base footprint)
+    corners = [
+        (bx, by, bz)
+        for bx in (min_x, max_x)
+        for by in (min_y, max_y)
+        for bz in (min_z, max_z)
+    ]
+    proj_corners = [_project(*c) for c in corners]
+    min_u = min(p[0] for p in proj_corners)
+    max_u = max(p[0] for p in proj_corners)
+    min_v = min(p[1] for p in proj_corners)
+    max_v = max(p[1] for p in proj_corners)
+
+    pad = 5.0
+    span_u = max(max_u - min_u, 1e-3)
+    span_v = max(max_v - min_v, 1e-3)
+    scale = min((width - 2 * pad) / span_u, (height - 2 * pad) / span_v)
+    mid_u = (min_u + max_u) * 0.5
+    mid_v = (min_v + max_v) * 0.5
+
+    bg = (32, 36, 42)
+    rgb = bytearray(bg * (width * height))
+    zbuf = [-1e18] * (width * height)
+
+    def _draw_line(
+        p0: tuple[float, float, float],
+        p1: tuple[float, float, float],
+        color: tuple[int, int, int],
+    ) -> None:
+        u0, v0, d0 = p0
+        u1, v1, d1 = p1
+        sx0 = (u0 - mid_u) * scale + width * 0.5
+        sy0 = height * 0.5 - (v0 - mid_v) * scale
+        sx1 = (u1 - mid_u) * scale + width * 0.5
+        sy1 = height * 0.5 - (v1 - mid_v) * scale
+        steps = max(1, int(max(abs(sx1 - sx0), abs(sy1 - sy0))))
+        r, g, b = color
+        for i in range(steps + 1):
+            t = i / steps
+            ix = int(round(sx0 + (sx1 - sx0) * t))
+            iy = int(round(sy0 + (sy1 - sy0) * t))
+            if 0 <= ix < width and 0 <= iy < height:
+                d = d0 + (d1 - d0) * t
+                idx = iy * width + ix
+                if d >= zbuf[idx]:
+                    zbuf[idx] = d
+                    off = idx * 3
+                    rgb[off] = r
+                    rgb[off + 1] = g
+                    rgb[off + 2] = b
+
+    # Subtle base outline at min_z
+    base_pts = [
+        _project(min_x, min_y, min_z),
+        _project(max_x, min_y, min_z),
+        _project(max_x, max_y, min_z),
+        _project(min_x, max_y, min_z),
+    ]
+    base_col = (64, 72, 84)
+    for i in range(4):
+        _draw_line(base_pts[i], base_pts[(i + 1) % 4], base_col)
+
+    base_r, base_g, base_b = _parse_hex_rgb(filament_color)
+    for x0, y0, x1, y1, pz in segments:
+        h_ratio = (pz - min_z) / z_span
+        dx, dy = x1 - x0, y1 - y0
+        seg_len = math.hypot(dx, dy) or 1.0
+        # Slight directional + height shading for 3D readability
+        dir_shade = 0.88 + 0.16 * ((dx / seg_len) * 0.7 - (dy / seg_len) * 0.7)
+        shade = (0.62 + 0.45 * h_ratio) * dir_shade
+        col = (
+            max(0, min(255, int(base_r * shade))),
+            max(0, min(255, int(base_g * shade))),
+            max(0, min(255, int(base_b * shade))),
+        )
+        _draw_line(_project(x0, y0, pz), _project(x1, y1, pz), col)
+
+    return _encode_png_rgb(width, height, rgb)
+
+
+def inject_gcode_thumbnail(
+    gcode_path: Path,
+    *,
+    filament_color: str | None = None,
+    width: int = 80,
+    height: int = 60,
+) -> bool:
+    """Inject a '; thumbnail begin 80x60' PNG block into G-code if none exists."""
+    text = gcode_path.read_text(encoding="utf-8", errors="ignore")
+    if re.search(r";\s*thumbnail\s+begin\b", text, re.IGNORECASE):
+        return False
+
+    png_bytes = render_gcode_thumbnail_png(
+        text, width=width, height=height, filament_color=filament_color
+    )
+    if not png_bytes:
+        return False
+
+    b64 = base64.b64encode(png_bytes).decode("ascii")
+    wrapped = "\n".join(f"; {b64[i : i + 78]}" for i in range(0, len(b64), 78))
+    block = (
+        "\n; THUMBNAIL_BLOCK_START\n;\n"
+        f"; thumbnail begin {width}x{height} {len(b64)}\n"
+        f"{wrapped}\n"
+        "; thumbnail end\n"
+        "; THUMBNAIL_BLOCK_END\n"
+    )
+
+    marker = "; HEADER_BLOCK_END"
+    idx = text.find(marker)
+    if idx != -1:
+        insert_at = idx + len(marker)
+        if insert_at < len(text) and text[insert_at] == "\r":
+            insert_at += 1
+        if insert_at < len(text) and text[insert_at] == "\n":
+            insert_at += 1
+        new_text = text[:insert_at] + block + text[insert_at:]
+    else:
+        new_text = block.lstrip("\n") + text
+
+    gcode_path.write_text(new_text, encoding="utf-8")
+    return True
+
+
+# ---------------------------------------------------------------------------
 # Camera snapshot helper (stdlib-only MJPEG single-frame capture)
 # ---------------------------------------------------------------------------
 
@@ -1122,7 +1391,20 @@ def cmd_slice(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
         raise CliError(f"orca-slicer exited with code {proc.returncode}{hint}:\n{stderr_tail}")
 
     gcode_files = sorted(output_dir.rglob("*.gcode"))
+    filament_color_raw = merged_profiles["filament"].get("default_filament_colour")
+    filament_color = (
+        filament_color_raw[0]
+        if isinstance(filament_color_raw, list) and filament_color_raw
+        else (str(filament_color_raw) if filament_color_raw else None)
+    )
+    thumbnails_injected = 0
+    if not args.no_thumbnail:
+        for gf in gcode_files:
+            if inject_gcode_thumbnail(gf, filament_color=filament_color):
+                thumbnails_injected += 1
+
     manifest["gcode_files"] = [str(p.resolve()) for p in gcode_files]
+    manifest["thumbnails_injected"] = thumbnails_injected
     if gcode_files:
         manifest["metadata"] = inspect_gcode_metadata(
             gcode_files[0], scan_bytes=cfg["xgcode"]["metadata_scan_bytes"]
@@ -1401,6 +1683,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_slice.add_argument("--remote-name", help="Remote filename on ADV4")
     p_slice.add_argument("--force", action="store_true", help="Skip printer busy safety check")
     p_slice.add_argument("--no-progress", action="store_true", help="Suppress upload progress output")
+    p_slice.add_argument(
+        "--no-thumbnail",
+        action="store_true",
+        help="Skip automatic 80x60 isometric PNG thumbnail injection",
+    )
     p_slice.set_defaults(func=cmd_slice)
 
     # export-profile
