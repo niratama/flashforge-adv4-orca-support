@@ -7,13 +7,12 @@ standard library so it can be shared between the OrcaSlicer 2.5.0+ plugin and
 
 from __future__ import annotations
 
+import http.client
 import io
 import json
 import logging
 import os
-import urllib.error
 import urllib.parse
-import urllib.request
 import uuid
 from typing import Any, Callable
 
@@ -114,11 +113,10 @@ class ProxyFlashforgeClient:
         self.metadata_scan_bytes = metadata_scan_bytes
 
         parsed = urllib.parse.urlparse(self.base_url)
+        self._scheme = parsed.scheme.lower()
         self.host = parsed.hostname or ""
-        self.port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
-
-        # Bypass system HTTP_PROXY/HTTPS_PROXY so LAN requests to HAOS go directly.
-        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        self.port = parsed.port or (443 if self._scheme == "https" else 80)
+        self._base_path = parsed.path.rstrip("/")
 
     @property
     def camera_stream_url(self) -> str:
@@ -133,7 +131,8 @@ class ProxyFlashforgeClient:
         return None
 
     # ------------------------------------------------------------------
-    # Low-level HTTP helpers
+    # Low-level HTTP helpers (uses http.client directly to avoid per-URL
+    # urllib.Request audit prompts inside OrcaSlicer plugins)
     # ------------------------------------------------------------------
 
     def _build_headers(
@@ -147,6 +146,11 @@ class ProxyFlashforgeClient:
             headers.update(extra)
         return headers
 
+    def _open_connection(self, timeout: float) -> http.client.HTTPConnection:
+        if self._scheme == "https":
+            return http.client.HTTPSConnection(self.host, self.port, timeout=timeout)
+        return http.client.HTTPConnection(self.host, self.port, timeout=timeout)
+
     def _request_bytes(
         self,
         method: str,
@@ -156,39 +160,55 @@ class ProxyFlashforgeClient:
         headers: dict[str, str] | None = None,
         timeout: float | None = None,
     ) -> tuple[int, bytes, str]:
-        url = f"{self.base_url}{path}"
-        req = urllib.request.Request(
-            url,
-            data=body,
-            headers=self._build_headers(headers),
-            method=method.upper(),
-        )
+        req_path = f"{self._base_path}{path}" if self._base_path else path
+        req_headers = self._build_headers(headers)
         effective_timeout = self.timeout if timeout is None else float(timeout)
+        conn = self._open_connection(effective_timeout)
         try:
-            with self._opener.open(req, timeout=effective_timeout) as resp:
-                status = getattr(resp, "status", 200)
-                content_type = resp.headers.get("Content-Type", "")
-                return int(status), resp.read(), content_type
+            if isinstance(body, _MultipartUploadStream):
+                conn.putrequest(method.upper(), req_path)
+                for key, val in req_headers.items():
+                    conn.putheader(key, val)
+                conn.endheaders()
+                while True:
+                    chunk = body.read(65536)
+                    if not chunk:
+                        break
+                    conn.send(chunk)
+            else:
+                conn.request(method.upper(), req_path, body=body, headers=req_headers)
+
+            resp = conn.getresponse()
+            status = int(resp.status)
+            raw_body = resp.read()
+            content_type = resp.getheader("Content-Type", "") or ""
         except FlashforgeTransferCancelledError:
             raise
-        except urllib.error.HTTPError as exc:
-            detail = ""
-            try:
-                raw_err = exc.read().decode("utf-8", errors="replace")
-                parsed = json.loads(raw_err)
-                if isinstance(parsed, dict):
-                    detail = str(parsed.get("detail") or parsed.get("error") or raw_err)
-                else:
-                    detail = raw_err
-            except Exception:
-                detail = str(exc.reason)
-            raise FlashforgeError(
-                f"HA proxy HTTP {exc.code} ({method} {path}): {detail}"
-            ) from exc
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        except (http.client.HTTPException, TimeoutError, OSError) as exc:
             raise FlashforgeError(
                 f"Failed to reach HA proxy at {self.base_url} ({method} {path}): {exc}"
             ) from exc
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+        if status >= 400:
+            raw_err = raw_body.decode("utf-8", errors="replace")
+            detail = raw_err
+            try:
+                parsed_err = json.loads(raw_err)
+                if isinstance(parsed_err, dict):
+                    detail = str(
+                        parsed_err.get("detail") or parsed_err.get("error") or raw_err
+                    )
+            except Exception:
+                pass
+            raise FlashforgeError(
+                f"HA proxy HTTP {status} ({method} {path}): {detail}"
+            )
+        return status, raw_body, content_type
 
     def _request_json(
         self,

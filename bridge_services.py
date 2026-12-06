@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import http.client
 import logging
 import os
 import re
@@ -401,13 +402,67 @@ class SnapshotManager:
         }
 
 
+class _HttpClientStreamWrapper:
+    """Thin file-like wrapper around http.client.HTTPResponse that closes its connection."""
+
+    def __init__(
+        self, conn: http.client.HTTPConnection, resp: http.client.HTTPResponse
+    ) -> None:
+        self._conn = conn
+        self._resp = resp
+
+    def read(self, size: int = -1) -> bytes:
+        return self._resp.read(size)
+
+    def close(self) -> None:
+        try:
+            self._resp.close()
+        finally:
+            try:
+                self._conn.close()
+            except Exception:
+                pass
+
+
+def _open_http_stream(url: str, timeout: float = 5.0) -> _HttpClientStreamWrapper:
+    """Open an HTTP/HTTPS stream via http.client (avoids per-URL urllib.Request audits)."""
+    parsed = urlparse(url)
+    scheme = parsed.scheme.lower()
+    if scheme not in {"http", "https"} or not parsed.hostname:
+        raise ValueError(f"Unsupported camera URL scheme or host: {url!r}")
+    port = parsed.port or (443 if scheme == "https" else 80)
+    path = parsed.path or "/"
+    if parsed.query:
+        path = f"{path}?{parsed.query}"
+    conn: http.client.HTTPConnection = (
+        http.client.HTTPSConnection(parsed.hostname, port, timeout=timeout)
+        if scheme == "https"
+        else http.client.HTTPConnection(parsed.hostname, port, timeout=timeout)
+    )
+    try:
+        conn.request("GET", path, headers={"User-Agent": "flashforge-adv4-bridge/0.1"})
+        resp = conn.getresponse()
+        if resp.status >= 400:
+            status, reason = resp.status, resp.reason
+            resp.close()
+            conn.close()
+            raise urllib.error.HTTPError(url, status, reason, resp.headers, None)
+        return _HttpClientStreamWrapper(conn, resp)
+    except Exception:
+        try:
+            conn.close()
+        except Exception:
+            pass
+        raise
+
+
 class CameraRelay:
     """Single-connection MJPEG relay that fans out one upstream camera stream to many clients."""
 
     def __init__(
         self,
         camera_url: str,
-        opener: Callable[..., Any] = urllib.request.urlopen,
+        opener: Callable[..., Any] = _open_http_stream,
         idle_grace_seconds: float = 5.0,
         connect_timeout: float = 5.0,
     ) -> None:
@@ -618,7 +673,7 @@ class CameraRelay:
                     exc,
                 )
                 return
-            except (urllib.error.URLError, OSError, ValueError) as exc:
+            except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as exc:
                 with self._cond:
                     self._last_error = str(exc)
                 logger.warning("Camera relay connection ended (%s): %s", self.camera_url, exc)

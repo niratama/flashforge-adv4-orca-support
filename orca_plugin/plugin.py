@@ -1101,35 +1101,38 @@ if orca is not None:  # pragma: no cover - exercised inside OrcaSlicer 2.5.0+
                 snapshot_dir = data_dir / snapshot_dir
 
             if hasattr(orca, "request_permissions"):
-                temp_dir = _resolve_temp_dir()
-                http_perms = [camera_url]
-                socket_perms = [
-                    f"('{printer_ip}', {printer_port})",
-                    f"('{server_host}', {server_port})",
-                    f"('127.0.0.1', {server_port})",
-                    "('127.0.0.1', 0)",
-                ]
-                if proxy_enabled and proxy_url:
-                    from urllib.parse import urlencode as _urlencode, urlparse as _urlparse
+                from urllib.parse import urlparse as _urlparse
 
+                temp_dir = _resolve_temp_dir()
+                server_enabled = bool(server_cfg.get("enabled", True))
+                http_perms: list[str] = []
+                socket_perms: list[str] = []
+
+                if proxy_enabled and proxy_url:
                     parsed_proxy = _urlparse(proxy_url)
                     if parsed_proxy.scheme and parsed_proxy.hostname:
-                        # OrcaSlicer's PluginAuditManager treats canonical "scheme://host"
-                        # (without port or path) as a host-wide grant for HTTP and sockets.
-                        canonical_origin = (
+                        # http.client.connect audits bare hostname; newer OrcaSlicer builds
+                        # also recognize canonical "scheme://host" as a host-wide grant.
+                        http_perms.append(parsed_proxy.hostname)
+                        http_perms.append(
                             f"{parsed_proxy.scheme.lower()}://{parsed_proxy.hostname}"
                         )
-                        http_perms.append(canonical_origin)
-                        stream_url = f"{proxy_url}/api/v1/stream"
-                        proxy_key = str(proxy_cfg.get("api_key") or "").strip()
-                        if proxy_key:
-                            http_perms.append(f"{stream_url}?{_urlencode({'api_key': proxy_key})}")
-                        else:
-                            http_perms.append(stream_url)
                         p_port = parsed_proxy.port or (
                             443 if parsed_proxy.scheme.lower() == "https" else 80
                         )
                         socket_perms.append(f"('{parsed_proxy.hostname}', {p_port})")
+                else:
+                    parsed_cam = _urlparse(camera_url)
+                    if parsed_cam.hostname:
+                        http_perms.append(parsed_cam.hostname)
+                    http_perms.append(camera_url)
+                    socket_perms.append(f"('{printer_ip}', {printer_port})")
+                    socket_perms.append("('127.0.0.1', 0)")
+
+                if server_enabled:
+                    socket_perms.append(f"('{server_host}', {server_port})")
+                    socket_perms.append(f"('127.0.0.1', {server_port})")
+
                 http_perms = list(dict.fromkeys(http_perms))
                 socket_perms = list(dict.fromkeys(socket_perms))
                 perm_kwargs: dict[str, Any] = dict(
