@@ -743,7 +743,7 @@ def _start_bridge(orca_config: dict[str, Any] | None = None) -> tuple[BridgeServ
                     logger.warning("BridgeServer stop failed while disabling HTTP: %s", exc)
                 _bridge_instance = None
 
-            if controller.uses_proxy:
+            if controller.uses_proxy and not controller.proxy_api_key:
                 if _camera_server_instance is not None:
                     try:
                         _camera_server_instance.stop()
@@ -964,7 +964,11 @@ class PagesBridgeMixin:
 
 
 def _resolve_camera_url_for_agent() -> str:
-    if _controller_instance is not None and _controller_instance.uses_proxy:
+    if (
+        _controller_instance is not None
+        and _controller_instance.uses_proxy
+        and not _controller_instance.proxy_api_key
+    ):
         return _controller_instance.camera_url
     if _bridge_instance is not None and _bridge_instance.is_running:
         return f"http://127.0.0.1:{_bridge_instance.port}/api/camera/stream"
@@ -1111,8 +1115,12 @@ if orca is not None:  # pragma: no cover - exercised inside OrcaSlicer 2.5.0+
                 if proxy_enabled and proxy_url:
                     parsed_proxy = _urlparse(proxy_url)
                     if parsed_proxy.scheme and parsed_proxy.hostname:
-                        # http.client.connect audits bare hostname; newer OrcaSlicer builds
-                        # also recognize canonical "scheme://host" as a host-wide grant.
+                        # ProxyFlashforgeClient and CameraRelay both use http.client
+                        # directly (never urllib.request), so Python audit hooks emit
+                        # host-only http.client.connect / socket.connect events rather
+                        # than per-path urllib.Request URLs. Requesting host-level
+                        # grants avoids repeated per-endpoint prompts while covering
+                        # all /api/v1/* routes.
                         http_perms.append(parsed_proxy.hostname)
                         http_perms.append(
                             f"{parsed_proxy.scheme.lower()}://{parsed_proxy.hostname}"
@@ -1121,6 +1129,10 @@ if orca is not None:  # pragma: no cover - exercised inside OrcaSlicer 2.5.0+
                             443 if parsed_proxy.scheme.lower() == "https" else 80
                         )
                         socket_perms.append(f"('{parsed_proxy.hostname}', {p_port})")
+                        if str(proxy_cfg.get("api_key") or "").strip():
+                            # Local CameraRelayServer relays authenticated proxy frames
+                            # to Device/Pages views without exposing api_key in URLs.
+                            socket_perms.append("('127.0.0.1', 0)")
                 else:
                     parsed_cam = _urlparse(camera_url)
                     if parsed_cam.hostname:

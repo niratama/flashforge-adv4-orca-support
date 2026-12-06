@@ -424,7 +424,11 @@ class _HttpClientStreamWrapper:
                 pass
 
 
-def _open_http_stream(url: str, timeout: float = 5.0) -> _HttpClientStreamWrapper:
+def _open_http_stream(
+    url: str,
+    timeout: float = 5.0,
+    headers: dict[str, str] | None = None,
+) -> _HttpClientStreamWrapper:
     """Open an HTTP/HTTPS stream via http.client (avoids per-URL urllib.Request audits)."""
     parsed = urlparse(url)
     scheme = parsed.scheme.lower()
@@ -434,13 +438,16 @@ def _open_http_stream(url: str, timeout: float = 5.0) -> _HttpClientStreamWrappe
     path = parsed.path or "/"
     if parsed.query:
         path = f"{path}?{parsed.query}"
+    req_headers = {"User-Agent": "flashforge-adv4-bridge/0.1"}
+    if headers:
+        req_headers.update(headers)
     conn: http.client.HTTPConnection = (
         http.client.HTTPSConnection(parsed.hostname, port, timeout=timeout)
         if scheme == "https"
         else http.client.HTTPConnection(parsed.hostname, port, timeout=timeout)
     )
     try:
-        conn.request("GET", path, headers={"User-Agent": "flashforge-adv4-bridge/0.1"})
+        conn.request("GET", path, headers=req_headers)
         resp = conn.getresponse()
         if resp.status >= 400:
             status, reason = resp.status, resp.reason
@@ -465,6 +472,7 @@ class CameraRelay:
         opener: Callable[..., Any] = _open_http_stream,
         idle_grace_seconds: float = 5.0,
         connect_timeout: float = 5.0,
+        headers: dict[str, str] | None = None,
     ) -> None:
         parsed = urlparse(camera_url)
         if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
@@ -473,6 +481,7 @@ class CameraRelay:
         self._opener = opener
         self.idle_grace_seconds = idle_grace_seconds
         self.connect_timeout = connect_timeout
+        self._headers = dict(headers) if headers else None
 
         self._cond = threading.Condition()
         self._latest_frame: bytes | None = None
@@ -632,7 +641,14 @@ class CameraRelay:
             response = None
             try:
                 logger.info("Connecting camera relay to %s", self.camera_url)
-                response = self._opener(self.camera_url, timeout=self.connect_timeout)
+                if self._headers and self._opener is _open_http_stream:
+                    response = self._opener(
+                        self.camera_url,
+                        timeout=self.connect_timeout,
+                        headers=self._headers,
+                    )
+                else:
+                    response = self._opener(self.camera_url, timeout=self.connect_timeout)
                 with self._cond:
                     self._active_response = response
                     self._upstream_connected = True
@@ -924,6 +940,7 @@ def build_services(
     base_dir: Path,
     ff_client: Any,
     orca_notify_fn: Callable[[str, str], None] | None = None,
+    camera_headers: dict[str, str] | None = None,
 ) -> tuple[TemperatureHistory, CameraRelay, SnapshotManager, BackgroundMonitor]:
     """Create configured TemperatureHistory, CameraRelay, SnapshotManager, and BackgroundMonitor."""
     printer_cfg = cfg.get("printer", {})
@@ -945,7 +962,7 @@ def build_services(
         retention_hours=float(history_cfg.get("temperature_hours", 4.0)),
         sample_interval_seconds=float(history_cfg.get("sample_interval_seconds", 5.0)),
     )
-    camera_relay = CameraRelay(camera_url=camera_url)
+    camera_relay = CameraRelay(camera_url=camera_url, headers=camera_headers)
     snapshot_manager = SnapshotManager(
         snapshot_dir=snapshot_dir,
         enabled=bool(camera_cfg.get("snapshot_enabled", True)),

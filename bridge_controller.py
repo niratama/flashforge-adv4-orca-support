@@ -10,7 +10,7 @@ import os
 import threading
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import urlencode, urlparse
+from urllib.parse import urlparse
 
 from bridge_services import (
     BackgroundMonitor,
@@ -222,10 +222,13 @@ class BridgeController:
         )
 
         effective_cfg = dict(self.config)
+        camera_headers: dict[str, str] | None = None
         if self.uses_proxy:
             effective_printer = dict(self.printer_cfg)
             effective_printer["camera_url"] = self.camera_url
             effective_cfg["printer"] = effective_printer
+            if self.proxy_api_key:
+                camera_headers = {"X-Api-Key": self.proxy_api_key}
 
         (
             self.temp_history,
@@ -237,6 +240,7 @@ class BridgeController:
             base_dir=self.base_dir,
             ff_client=self.client,
             orca_notify_fn=orca_notify_fn,
+            camera_headers=camera_headers,
         )
         self.notifier: PrintCompletionNotifier | None = self.monitor.notifier
         self._last_print_speed: int = 100
@@ -249,11 +253,9 @@ class BridgeController:
         if self.uses_proxy and self.proxy_url:
             raw_configured = str(self.printer_cfg.get("camera_url") or "").strip()
             # Prefer HA proxy's multiplexed MJPEG stream unless user explicitly pointed elsewhere.
+            # Never embed api_key in the URL query string; CameraRelay authenticates via X-Api-Key header.
             if not raw_configured or ":8080" in raw_configured:
-                base = f"{self.proxy_url}/api/v1/stream"
-                if self.proxy_api_key:
-                    return f"{base}?{urlencode({'api_key': self.proxy_api_key})}"
-                return base
+                return f"{self.proxy_url}/api/v1/stream"
             return validate_camera_url(raw_configured)
         raw = self.printer_cfg.get(
             "camera_url", f"http://{self.printer_cfg['ip']}:8080/?action=stream"

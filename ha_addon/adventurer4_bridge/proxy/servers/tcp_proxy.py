@@ -66,5 +66,8 @@ async def start_tcp_proxy(
         host,
         cfg.proxy_tcp_port,
     )
-    logger.info("TCP proxy listening on %s:%s", host, cfg.proxy_tcp_port)
+    bound_port = cfg.proxy_tcp_port
+    if server.sockets:
+        bound_port = int(server.sockets[0].getsockname()[1])
+    logger.info("TCP proxy listening on %s:%s", host, bound_port)
     return server

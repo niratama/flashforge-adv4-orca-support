@@ -231,8 +231,9 @@ class TestProxyClientIntegration(unittest.TestCase):
             ctrl = BridgeController(config=cfg, base_dir=Path(tmp), start_background=False)
             self.assertTrue(ctrl.uses_proxy)
             self.assertIsInstance(ctrl.client, ProxyFlashforgeClient)
-            self.assertIn(f"{self.base_url}/api/v1/stream", ctrl.camera_url)
-            self.assertIn("api_key=test-secret", ctrl.camera_url)
+            self.assertEqual(ctrl.camera_url, f"{self.base_url}/api/v1/stream")
+            self.assertNotIn("api_key=", ctrl.camera_url)
+            self.assertEqual(ctrl.camera_relay._headers, {"X-Api-Key": "test-secret"})
             status = ctrl.get_printer_status()
             self.assertTrue(status["connected"])
             self.assertEqual(status["machine_status"], "READY")
@@ -260,6 +261,10 @@ class TestProxyClientIntegration(unittest.TestCase):
                 direct_args = parser.parse_args(["--direct", "status"])
                 direct_cfg = adv4_cli.load_cli_config(direct_args)
                 self.assertFalse(direct_cfg["proxy"]["enabled"])
+
+                bad_args = parser.parse_args(["--proxy-url", "ftp://bad-host", "status"])
+                with self.assertRaises(adv4_cli.CliError):
+                    adv4_cli.load_cli_config(bad_args)
 
 
 if __name__ == "__main__":

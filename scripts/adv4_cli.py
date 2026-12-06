@@ -185,13 +185,22 @@ def load_cli_config(args: argparse.Namespace) -> dict[str, Any]:
         proxy_url = ""
     elif cli_proxy_url:
         proxy_enabled = True
-        proxy_url = normalize_proxy_url(cli_proxy_url)
+        try:
+            proxy_url = normalize_proxy_url(cli_proxy_url)
+        except ValueError as exc:
+            raise CliError(f"Invalid --proxy-url: {exc}") from exc
     elif env_proxy_url:
         proxy_enabled = True
-        proxy_url = normalize_proxy_url(env_proxy_url)
+        try:
+            proxy_url = normalize_proxy_url(env_proxy_url)
+        except ValueError as exc:
+            raise CliError(f"Invalid ADV4_PROXY_URL/A4_PROXY_URL: {exc}") from exc
     elif bool(proxy.get("enabled")) and cfg_proxy_url:
         proxy_enabled = True
-        proxy_url = normalize_proxy_url(cfg_proxy_url)
+        try:
+            proxy_url = normalize_proxy_url(cfg_proxy_url)
+        except ValueError as exc:
+            raise CliError(f"Invalid proxy.url in config: {exc}") from exc
     else:
         proxy_enabled = False
         proxy_url = cfg_proxy_url
