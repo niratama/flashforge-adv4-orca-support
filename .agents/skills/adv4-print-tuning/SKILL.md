@@ -13,6 +13,12 @@ description: >-
 Use `scripts/adv4_cli.py` together with `orca-slicer` CLI to run an iterative
 **select base profile → generate test model → slice → print → inspect photo → adjust → export** loop for Flashforge Adventurer 4.
 
+## Connection Mode (HA Proxy vs Direct)
+
+- When the Home Assistant hybrid proxy (`ha_addon/adventurer4_bridge/`) is running, set `ADV4_PROXY_URL` (e.g. `http://192.168.1.50:8000`) and optionally `ADV4_PROXY_API_KEY`, or pass `--proxy-url` / `--proxy-api-key` before the subcommand.
+- `snapshot --led` automatically delegates atomic LED toggle + frame capture to the HA proxy when proxy mode is active.
+- Pass `--direct` to bypass proxy settings and connect directly to the printer (`:8899` / `:8080`).
+
 ## Standard Workflow
 
 1. **Discover base profiles** matching the user's filament and nozzle size:

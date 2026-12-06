@@ -32,6 +32,7 @@ Home Assistant OS（HAOS）上で常駐し、Flashforge Adventurer 4 実機へ�
    api_key: "" # LAN 保護する場合は任意のランダム文字列を設定
    transfer_mode: "raw"
    enable_octoprint_compat: true
+   debug_logging: false # true にすると GET /api/v1/status 200 を含む全アクセスログと DEBUG ログを出力
    ```
 5. **Start on boot** と **Watchdog** を有効化して起動します。
 
@@ -44,12 +45,12 @@ Home Assistant OS（HAOS）上で常駐し、Flashforge Adventurer 4 実機へ�
 
 ## OrcaSlicer / CLI からの利用
 
-- **OrcaSlicer プラグイン**: プラグイン設定タブで接続モードを **HA プロキシ（HTTP）** にし、`http://<HAOS_IP>:8000`（および設定した場合は API Key）を入力。
+- **OrcaSlicer プラグイン**: プラグイン設定タブで接続モードを **HA プロキシ（HTTP REST API）経由で接続する** ON にし、`http://<HAOS_IP>:8000`（IP アドレス指定推奨、および設定した場合は API Key）を入力。
 - **プラグイン無し OrcaSlicer**: Host Type `OctoPrint`、URL `http://<HAOS_IP>:8000`、API Key（設定時）。
 - **Linux CLI (`scripts/adv4_cli.py`)**:
   ```bash
   export ADV4_PROXY_URL="http://<HAOS_IP>:8000"
   export ADV4_PROXY_API_KEY="..." # 設定した場合のみ
-  python3 scripts/adv4_cli.py status --json
-  python3 scripts/adv4_cli.py snapshot --led -o snapshots/check.jpg
+  python3 scripts/adv4_cli.py --json status
+  python3 scripts/adv4_cli.py --json snapshot --led --out snapshots/check.jpg
   ```

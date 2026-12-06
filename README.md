@@ -10,6 +10,7 @@ Flashforge Adventurer 4 を OrcaSlicer から制御・監視するための軽�
 - **温度推移グラフ**: ヘッド・プラットフォームの実測値 / 目標値の推移をサーバー側で直近 4 時間分（設定変更可）保持してリアルタイム描画
 - **本体制御 & 日本語ステータス**: 一時停止 / 再開 / 中止 / LED 切替、印刷中のヘッド目標温度・プラットフォーム目標温度・プリント速度 (%) の調整、現在座標表示（`~M114`）、ステッパーモーター解除／励磁（`~M18` / `~M17`）、緊急停止（`~M112`）、`BUILDING_FROM_SD` などの状態コードの日本語表示
 - **本体ストレージ（再印刷）**: Adventurer 4 内部ストレージのファイル一覧取得（`~M661`）・検索・80×60 BMP サムネイル表示（`~M662`）・既存ファイルの再印刷（`~M23`）
+- **Home Assistant OS（HAOS）ハイブリッドプロキシ（`ha_addon/adventurer4_bridge/`）**: 実機への単一 TCP（`:8899`）・カメラ（`:8080`）接続を HAOS ローカルカスタム App に集約し、Home Assistant・OrcaSlicer プラグイン・`adv4_cli.py` を競合なく同時利用可能（実機直結モードとの切替対応）
 
 ## ディレクトリ構成
 
@@ -22,8 +23,10 @@ flashforge-adv4-orca-support/
 ├── app.py                  # Flask Web サーバー & OctoPrint 互換 API
 ├── bridge_controller.py    # Web/Plugin 共通コントローラー & 設定・セキュリティ検証
 ├── bridge_services.py      # カメラ中継・静止画保存・温度履歴（標準ライブラリのみ）
-├── config-example.json     # プリンター・カメラ・履歴・サーバー・CLI 設定テンプレート
+├── config-example.json     # プリンター・HAプロキシ・カメラ・履歴・サーバー・CLI 設定テンプレート
 ├── flashforge_client.py    # Flashforge TCP (8899) クライアント
+├── ha_addon/
+│   └── adventurer4_bridge/ # HAOS ローカルカスタム App（TCP 8899 プロキシ + HTTP 8000 REST/OctoPrint API + カメラ集約）
 ├── orca_plugin/            # OrcaSlicer 2.5.0+ 用ゼロ依存プラグイン
 │   ├── orca-plugin.json
 │   ├── plugin.py           # エントリポイント（Script / Pages / PrinterAgent / Config UI）
@@ -32,6 +35,7 @@ flashforge-adv4-orca-support/
 ├── profiles/               # CLI 向けベースプロファイル（Adventurer 4 マシン定義等）
 ├── PROFILES.md             # Flash Studio / FlashPrint 5 プロファイル変換ガイド
 ├── PROTOCOL.md             # Adventurer 4 TCP 通信仕様メモ
+├── proxy_client.py         # HA プロキシ向けゼロ依存 HTTP クライアント（プラグイン / CLI 共有）
 ├── pyproject.toml          # プロジェクト定義 & 依存パッケージ (uv)
 ├── uv.lock                 # ロックファイル
 ├── scripts/
@@ -43,13 +47,15 @@ flashforge-adv4-orca-support/
 ├── templates/
 │   └── index.html          # Device (Web) / Adventurer 4 タブ用ダッシュボード UI
 └── tests/
+    ├── test_adv4_cli.py
     ├── test_app.py
     ├── test_bridge_controller.py
     ├── test_bridge_services.py
     ├── test_flashforge_client.py
     ├── test_plugin_pages.py
     ├── test_plugin_server.py
-    └── test_printer_agent.py
+    ├── test_printer_agent.py
+    └── test_proxy_client.py
 ```
 
 ## 1. セットアップと起動
@@ -113,7 +119,7 @@ cp config-example.json config.json
 - `history.temperature_hours` / `sample_interval_seconds`: 温度グラフの保持時間（時間）とサンプリング間隔（秒）
 - `xgcode.metadata_scan_bytes`（任意）: `.gx` ラップ時に G-code の先頭・末尾それぞれからメタデータ／サムネイルを走査するバイト数（デフォルト `131072` = 128 KiB、`0` または `null` でファイル全体を走査）
 
-環境変数（`PRINTER_IP`, `PRINTER_PORT`, `CAMERA_URL`, `SERVER_HOST`, `SERVER_PORT`, `BRIDGE_API_KEY`）でも上書きできます。
+環境変数（`PRINTER_IP`, `PRINTER_PORT`, `CAMERA_URL`, `ADV4_PROXY_URL`, `ADV4_PROXY_API_KEY`, `SERVER_HOST`, `SERVER_PORT`, `BRIDGE_API_KEY`）でも上書きできます。
 
 > **セキュリティ仕様**: `POST` リクエストにはブラウザからの CSRF 対策として `Origin` / `Referer` の同一オリジン検証が適用されます（OrcaSlicer や `curl` 等の非ブラウザクライアントはそのまま利用可能です）。また、`printer.camera_url` は `http://` / `https://` のみ許可されます。
 
@@ -198,11 +204,22 @@ OrcaSlicer 2.5.0+ のネイティブ **`Device` タブ** と **`Print plate` 直
 
 ### プラグインの設定変更（GUI フォーム）とデータ保存先
 
-OrcaSlicer の **プラグイン** 画面にある **「設定」** タブから、`printer`（IP・ポート・カメラ URL 等）・`server`（`enabled` / ホスト / ポート / デバッグ）・`camera`・`history` の各項目をフォーム形式で編集できます。
+OrcaSlicer の **プラグイン** 画面にある **「設定」** タブから、`proxy`（HA プロキシ有効化・URL・API Key）・`printer`（直結時の IP・ポート・カメラ URL 等）・`server`（`enabled` / ホスト / ポート / デバッグ）・`camera`・`history` の各項目をフォーム形式で編集できます。
 
+- **HA プロキシ構成を使う場合**: 「HA プロキシ（HTTP REST API）経由で接続する」を ON にし、HAOS の IP アドレス（例: `http://192.168.1.50:8000`、mDNS ホスト名より IP 指定を推奨）と必要に応じて API Key を入力して保存します。OFF にすると従来の実機直結モードに切り替わります。
 - **設定の保存先と優先順位**: フォームで「保存」を押すと OrcaSlicer 本体のプラグイン設定（`%APPDATA%\OrcaSlicer\orca_plugins\config.json`）に保存され、プラグイン読み込み時にフォルダ内の `config.json` / `config-example.json` の値へ上書きマージされて適用されます。
 - **スナップショットの保存先**: プラグインとして配置した場合、`camera.snapshot_dir` が相対パス（既定: `snapshots`）のときは OrcaSlicer の公式データ領域 **`%APPDATA%\OrcaSlicer\orca_plugins\plugin_data\flashforge-adv4-bridge\snapshots\`** に保存されるため、プラグイン本体フォルダを上書き更新しても履歴が消えません（Config UI 上で実際の保存先パスをリアルタイム確認でき、絶対パス指定も可能です）。
 - **反映方法**: 設定を変更して「保存」した後は、プラグイン画面右上の **「再読込」**（または OrcaSlicer の再起動）を行うと変更が反映されます。
+
+## 4.5 Home Assistant OS（HAOS）プロキシ集約構成（`ha_addon/adventurer4_bridge/`）
+
+Home Assistant と OrcaSlicer プラグイン・`adv4_cli.py` を同時稼働させると、Adventurer 4 の単一セッション制約（`:8899`）および単一カメラ接続制約（`:8080`）により競合が発生します。`ha_addon/adventurer4_bridge/` を HAOS のローカルカスタム App（旧称 Local Add-on）として常駐させると、実機接続を HAOS 側へ 1 本に集約しつつ以下を共存できます。
+
+- **Home Assistant Core**: TCP `:8899` 透過プロキシ（Flashforge インテグレーション用）＋ HTTP `:8000` `/api/v1/stream`・`/api/v1/snapshot`（Generic Camera 用）
+- **OrcaSlicer プラグイン / `adv4_cli.py`**: 共通ゼロ依存クライアント（`proxy_client.py`）経由で HTTP `:8000` REST API へ接続
+- **プラグイン無しの標準 OrcaSlicer**: OctoPrint 互換 API（`/api/version`, `/api/files/local`）経由でそのままアップロード・印刷開始可能
+
+HAOS への配置・インストール・設定手順の詳細は [ha_addon/adventurer4_bridge/README.md](ha_addon/adventurer4_bridge/README.md) を参照してください。
 
 ## 5. 開発・解析用 TCP プロキシ（`scripts/tcp_proxy.py`）
 
@@ -266,8 +283,15 @@ python3 scripts/adv4_cli.py export-profile \
 # その他: 単体送信・内蔵カメラ撮影・状態確認・制御（全コマンド --json 対応）
 python3 scripts/adv4_cli.py send runs/.../output/plate_1.gcode --start
 python3 scripts/adv4_cli.py snapshot --led --out snapshots/check.jpg
-python3 scripts/adv4_cli.py status --json
+python3 scripts/adv4_cli.py --json status
 python3 scripts/adv4_cli.py control led on
+
+# HAOS プロキシ経由で実行する場合（環境変数または --proxy-url を指定、直結へ戻すときは --direct）
+export ADV4_PROXY_URL="http://192.168.1.50:8000"
+export ADV4_PROXY_API_KEY="..." # HA 側で api_key を設定した場合のみ
+python3 scripts/adv4_cli.py --json status
+python3 scripts/adv4_cli.py --json snapshot --led --out snapshots/check.jpg
+python3 scripts/adv4_cli.py --direct --json status
 ```
 
 - **安全ガード**: 既定でノズル `240℃`・ベッド `110℃` の上限チェックおよび送信前の印刷中チェックを行います（高温ノズル利用時などは `config.json` の `cli.safety` で上限変更可能）。
