@@ -40,6 +40,27 @@ def _parse_bool_flag(value: Any) -> bool:
     return str(value).strip().lower() in {"1", "true", "yes", "on"}
 
 
+async def _read_upload_bounded(
+    upload: UploadFile,
+    max_bytes: int,
+    chunk_size: int = 65536,
+) -> bytes:
+    """Read an uploaded file in chunks, enforcing max_bytes incrementally."""
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await upload.read(chunk_size)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise HTTPException(
+                status_code=413, detail="Uploaded file exceeds max_upload_bytes"
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 def _verify_key(
     configured_key: str,
     x_api_key: str | None,
@@ -118,9 +139,7 @@ def create_api_router(
         file: UploadFile = File(...),
         auto_start: str = Form(default="true"),
     ) -> dict[str, Any]:
-        data = await file.read()
-        if len(data) > cfg.max_upload_bytes:
-            raise HTTPException(status_code=413, detail="Uploaded file exceeds max_upload_bytes")
+        data = await _read_upload_bounded(file, cfg.max_upload_bytes)
         filename = file.filename or "print_job.gcode"
         try:
             return await session.transfer_file(
@@ -256,9 +275,7 @@ def create_api_router(
             file: UploadFile = File(...),
             print_flag: str = Form(default="false", alias="print"),
         ) -> dict[str, Any]:
-            data = await file.read()
-            if len(data) > cfg.max_upload_bytes:
-                raise HTTPException(status_code=413, detail="Uploaded file exceeds max_upload_bytes")
+            data = await _read_upload_bounded(file, cfg.max_upload_bytes)
             filename = file.filename or "print_job.gcode"
             should_print = _parse_bool_flag(print_flag)
             try:
