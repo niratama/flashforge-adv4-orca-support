@@ -643,12 +643,19 @@ def inspect_gcode_metadata(
     gcode_path: Path, scan_bytes: int | None = DEFAULT_METADATA_SCAN_BYTES
 ) -> dict[str, Any]:
     """Extract estimated print time, filament usage, temps, layer height, and speed."""
-    data = gcode_path.read_bytes()
-    text = _decode_scan_window(data, scan_bytes)
+    size_bytes = gcode_path.stat().st_size
+    if scan_bytes is not None and scan_bytes > 0 and size_bytes > scan_bytes * 2:
+        with gcode_path.open("rb") as fh:
+            head = fh.read(scan_bytes).decode("utf-8", errors="ignore")
+            fh.seek(size_bytes - scan_bytes)
+            tail = fh.read(scan_bytes).decode("utf-8", errors="ignore")
+        text = f"{head}\n{tail}"
+    else:
+        text = _decode_scan_window(gcode_path.read_bytes(), scan_bytes)
     header = _extract_xgcode_header_from_text(text)
     return {
         "file": str(gcode_path.resolve()),
-        "size_bytes": len(data),
+        "size_bytes": size_bytes,
         "estimated_print_time_seconds": header.print_time,
         "filament_used_mm": header.filament_0_usage,
         "layer_height_mm": round(header.layer_height / 1000.0, 3)
@@ -1227,7 +1234,13 @@ def cmd_slice(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
         manifest_path = parent_run_dir / "manifest.json"
         if not manifest_path.is_file():
             raise CliError(f"Parent run manifest not found: {manifest_path}")
-        parent_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        try:
+            loaded_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise CliError(f"Failed to parse parent run manifest {manifest_path}: {exc}") from exc
+        if not isinstance(loaded_manifest, dict):
+            raise CliError(f"Parent run manifest must be a JSON object: {manifest_path}")
+        parent_manifest = loaded_manifest
 
     model_str = args.model or parent_manifest.get("model")
     if not model_str:
@@ -1518,19 +1531,40 @@ def cmd_snapshot(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
         if args.out
         else Path("snapshots") / f"cli_{stamp}.jpg"
     )
-    if args.led:
-        client = build_client(cfg)
-        try:
-            client.set_led(True)
-            time.sleep(0.3)
-        except FlashforgeError as exc:
-            raise CliError(f"Failed to turn on LED: {exc}") from exc
-        finally:
-            client.close()
+    client: FlashforgeClient | None = None
+    turned_led_on = False
+    try:
+        if args.led:
+            client = build_client(cfg)
+            try:
+                was_led_on = False
+                try:
+                    status = client.get_status()
+                    if isinstance(status, dict) and status.get("led") is True:
+                        was_led_on = True
+                except FlashforgeError:
+                    was_led_on = False
+                if not was_led_on:
+                    client.set_led(True)
+                    turned_led_on = True
+                    time.sleep(0.3)
+            except FlashforgeError as exc:
+                raise CliError(f"Failed to turn on LED: {exc}") from exc
 
-    info = capture_mjpeg_snapshot(
-        cfg["printer"]["camera_url"], out_path, timeout=args.camera_timeout
-    )
+        info = capture_mjpeg_snapshot(
+            cfg["printer"]["camera_url"], out_path, timeout=args.camera_timeout
+        )
+    finally:
+        if client is not None:
+            try:
+                if turned_led_on:
+                    try:
+                        client.set_led(False)
+                    except FlashforgeError:
+                        pass
+            finally:
+                client.close()
+
     lines = [f"Saved snapshot: {info['path']} ({info['bytes']} bytes)"]
     return _emit(info, args.json, lines)
 

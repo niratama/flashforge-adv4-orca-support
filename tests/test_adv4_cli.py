@@ -330,6 +330,40 @@ class TestAdv4CliSliceAndIteration(unittest.TestCase):
             self.assertEqual(exported_data["filament_retraction_length"], ["6.0"])
             self.assertEqual(exported_data["from"], "User")
 
+    def test_from_run_handles_corrupted_and_non_object_manifest(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bad_run = Path(tmp) / "bad_run"
+            bad_run.mkdir()
+            (bad_run / "manifest.json").write_text("{corrupt json", encoding="utf-8")
+            buf = io.StringIO()
+            with mock.patch("sys.stdout", buf):
+                rc = adv4_cli.main(["--json", "slice", "--from-run", str(bad_run), "--dry-run"])
+            self.assertEqual(rc, 1)
+            self.assertIn("Failed to parse parent run manifest", json.loads(buf.getvalue())["error"])
+
+            (bad_run / "manifest.json").write_text("[1, 2, 3]", encoding="utf-8")
+            buf2 = io.StringIO()
+            with mock.patch("sys.stdout", buf2):
+                rc2 = adv4_cli.main(["--json", "slice", "--from-run", str(bad_run), "--dry-run"])
+            self.assertEqual(rc2, 1)
+            self.assertIn("must be a JSON object", json.loads(buf2.getvalue())["error"])
+
+    def test_inspect_gcode_metadata_uses_bounded_head_tail_reads(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "large.gcode"
+            head = "; estimated printing time (normal mode) = 5m 0s\nM140 S100\nM104 S235\n"
+            middle = "; middle noise\n" * 200
+            tail = "; filament used [mm] = 500.0\n; layer_height = 0.2\n"
+            raw = (head + middle + tail).encode("utf-8")
+            p.write_bytes(raw)
+
+            meta = adv4_cli.inspect_gcode_metadata(p, scan_bytes=256)
+            self.assertEqual(meta["size_bytes"], len(raw))
+            self.assertEqual(meta["estimated_print_time_seconds"], 300)
+            self.assertEqual(meta["filament_used_mm"], 500)
+            self.assertEqual(meta["nozzle_temp_c"], 235)
+            self.assertEqual(meta["bed_temp_c"], 100)
+
 
 class TestAdv4CliPrinterAndCamera(unittest.TestCase):
     def test_send_checks_busy_and_always_closes_client(self) -> None:
@@ -394,6 +428,7 @@ class TestAdv4CliPrinterAndCamera(unittest.TestCase):
                 pass
 
         fake_client = mock.Mock()
+        fake_client.get_status.return_value = {"led": False}
         with tempfile.TemporaryDirectory() as tmp:
             out_jpg = Path(tmp) / "snap.jpg"
             buf = io.StringIO()
@@ -405,7 +440,27 @@ class TestAdv4CliPrinterAndCamera(unittest.TestCase):
                 )
             self.assertEqual(rc, 0)
             self.assertEqual(out_jpg.read_bytes(), jpeg_frame)
-            fake_client.set_led.assert_called_once_with(True)
+            self.assertEqual(
+                fake_client.set_led.call_args_list,
+                [mock.call(True), mock.call(False)],
+            )
+            fake_client.close.assert_called_once()
+
+            # LED should still be restored to off if snapshot capture fails
+            fake_client.reset_mock()
+            fake_client.get_status.return_value = {"led": False}
+            err_buf = io.StringIO()
+            with mock.patch("scripts.adv4_cli.build_client", return_value=fake_client), mock.patch(
+                "urllib.request.urlopen", side_effect=OSError("camera offline")
+            ), mock.patch("time.sleep"), mock.patch("sys.stdout", err_buf):
+                rc_fail = adv4_cli.main(
+                    ["--json", "snapshot", "--led", "--out", str(out_jpg)]
+                )
+            self.assertEqual(rc_fail, 1)
+            self.assertEqual(
+                fake_client.set_led.call_args_list,
+                [mock.call(True), mock.call(False)],
+            )
             fake_client.close.assert_called_once()
 
 
