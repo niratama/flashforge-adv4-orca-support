@@ -1,0 +1,36 @@
+name: "Flashforge Adventurer 4 Bridge"
+description: "Hybrid TCP 8899 Proxy, REST API, OctoPrint-compatible Upload API, and Camera Gateway for Flashforge Adventurer 4"
+version: "0.1.0"
+slug: "adventurer4_bridge"
+init: false
+arch:
+  - aarch64
+  - amd64
+startup: services
+boot: auto
+ports:
+  8899/tcp: 8899
+  8000/tcp: 8000
+ports_description:
+  8899/tcp: "Legacy TCP 8899 Proxy for Home Assistant Integrations"
+  8000/tcp: "HTTP REST API, OctoPrint-compatible API, and MJPEG Camera Stream Relay"
+options:
+  printer_ip: "192.168.1.50"
+  printer_tcp_port: 8899
+  printer_cam_url: "http://192.168.1.50:8080/?action=stream"
+  session_idle_timeout: 10.0
+  status_cache_ttl: 2.5
+  api_key: ""
+  transfer_mode: "raw"
+  enable_octoprint_compat: true
+  debug_logging: false
+schema:
+  printer_ip: str
+  printer_tcp_port: port
+  printer_cam_url: str
+  session_idle_timeout: float
+  status_cache_ttl: float
+  api_key: password?
+  transfer_mode: list(raw|packet|trailer)
+  enable_octoprint_compat: bool
+  debug_logging: bool

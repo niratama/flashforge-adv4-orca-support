@@ -608,6 +608,16 @@ class CameraRelay:
                         frame = bytes(buf[: end + 2])
                         del buf[: end + 2]
                         self._publish_frame(frame)
+            except PermissionError as exc:
+                with self._cond:
+                    self._last_error = f"Permission denied for camera URL: {exc}"
+                    self._thread = None
+                logger.warning(
+                    "Camera relay permission denied (%s); stopping auto-retry: %s",
+                    self.camera_url,
+                    exc,
+                )
+                return
             except (urllib.error.URLError, OSError, ValueError) as exc:
                 with self._cond:
                     self._last_error = str(exc)

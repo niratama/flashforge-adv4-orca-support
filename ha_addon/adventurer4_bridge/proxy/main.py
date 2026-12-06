@@ -1,0 +1,89 @@
+"""Main entrypoint starting FastAPI (HTTP :8000) and TCP :8899 proxy together."""
+
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+import logging
+from typing import AsyncIterator
+
+from fastapi import FastAPI
+import uvicorn
+
+from proxy.config import Settings, settings as default_settings
+from proxy.core.camera import CameraStreamManager, camera_manager as default_camera
+from proxy.core.session import PrinterSession, session_manager as default_session
+from proxy.servers.rest_api import create_api_router
+from proxy.servers.tcp_proxy import start_tcp_proxy
+
+class _StatusPollingAccessFilter(logging.Filter):
+    """Suppress noisy uvicorn access logs for successful GET /api/v1/status polls."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        msg = record.getMessage()
+        return not ('"GET /api/v1/status' in msg and '" 200' in msg)
+
+
+def configure_logging(debug_logging: bool = False) -> None:
+    level = logging.DEBUG if debug_logging else logging.INFO
+    logging.basicConfig(
+        level=level,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+        force=True,
+    )
+    access_logger = logging.getLogger("uvicorn.access")
+    access_logger.filters = [
+        f for f in access_logger.filters if not isinstance(f, _StatusPollingAccessFilter)
+    ]
+    if not debug_logging:
+        access_logger.addFilter(_StatusPollingAccessFilter())
+
+
+configure_logging(default_settings.debug_logging)
+logger = logging.getLogger("adventurer4.main")
+
+
+def create_app(
+    cfg: Settings = default_settings,
+    session: PrinterSession = default_session,
+    camera: CameraStreamManager = default_camera,
+    *,
+    enable_tcp_proxy: bool = True,
+    enable_camera: bool = True,
+) -> FastAPI:
+    @asynccontextmanager
+    async def lifespan(fastapi_app: FastAPI) -> AsyncIterator[None]:
+        configure_logging(cfg.debug_logging)
+        if enable_camera:
+            camera.start()
+        if enable_tcp_proxy:
+            fastapi_app.state.tcp_server = await start_tcp_proxy(cfg=cfg, session=session)
+        try:
+            yield
+        finally:
+            if enable_camera:
+                camera.stop()
+            tcp_server = getattr(fastapi_app.state, "tcp_server", None)
+            if tcp_server is not None:
+                tcp_server.close()
+                await tcp_server.wait_closed()
+            await session.close()
+
+    fastapi_app = FastAPI(
+        title="Adventurer 4 Bridge Gateway",
+        version="0.1.0",
+        lifespan=lifespan,
+    )
+    fastapi_app.include_router(create_api_router(session=session, camera=camera, cfg=cfg))
+    return fastapi_app
+
+
+app = create_app()
+
+if __name__ == "__main__":
+    configure_logging(default_settings.debug_logging)
+    uvicorn.run(
+        "proxy.main:app",
+        host="0.0.0.0",
+        port=default_settings.proxy_http_port,
+        log_level="debug" if default_settings.debug_logging else "info",
+    )

@@ -24,6 +24,7 @@ def build_plugin(output_dir: Path = DIST_DIR) -> Path:
         (REPO_ROOT / "bridge_controller.py", output_dir / "lib" / "bridge_controller.py"),
         (REPO_ROOT / "bridge_services.py", output_dir / "lib" / "bridge_services.py"),
         (REPO_ROOT / "flashforge_client.py", output_dir / "lib" / "flashforge_client.py"),
+        (REPO_ROOT / "proxy_client.py", output_dir / "lib" / "proxy_client.py"),
         (REPO_ROOT / "templates" / "index.html", output_dir / "templates" / "index.html"),
         (REPO_ROOT / "config-example.json", output_dir / "config-example.json"),
     ]

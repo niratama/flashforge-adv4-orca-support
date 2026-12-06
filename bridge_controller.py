@@ -10,7 +10,7 @@ import os
 import threading
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import urlparse
+from urllib.parse import urlencode, urlparse
 
 from bridge_services import (
     BackgroundMonitor,
@@ -28,6 +28,7 @@ from flashforge_client import (
     FlashforgeTransferCancelledError,
     extract_job_metadata,
 )
+from proxy_client import ProxyFlashforgeClient, normalize_proxy_url
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +48,7 @@ def load_config(
         config = json.load(f)
 
     printer_cfg = config.setdefault("printer", {})
+    proxy_cfg = config.setdefault("proxy", {})
     server_cfg = config.setdefault("server", {})
 
     if os.getenv("PRINTER_IP"):
@@ -55,6 +57,12 @@ def load_config(
         printer_cfg["port"] = int(os.environ["PRINTER_PORT"])
     if os.getenv("CAMERA_URL"):
         printer_cfg["camera_url"] = os.environ["CAMERA_URL"]
+    proxy_env_url = os.getenv("ADV4_PROXY_URL") or os.getenv("A4_PROXY_URL")
+    if proxy_env_url:
+        proxy_cfg["enabled"] = True
+        proxy_cfg["url"] = proxy_env_url.strip()
+    if os.getenv("ADV4_PROXY_API_KEY"):
+        proxy_cfg["api_key"] = os.environ["ADV4_PROXY_API_KEY"]
     if os.getenv("SERVER_HOST"):
         server_cfg["host"] = os.environ["SERVER_HOST"]
     if os.getenv("SERVER_PORT"):
@@ -175,6 +183,9 @@ class BridgeController:
         self.config = config
         self.base_dir = Path(base_dir)
         self.printer_cfg: dict[str, Any] = config["printer"]
+        self.proxy_cfg: dict[str, Any] = (
+            config.get("proxy") if isinstance(config.get("proxy"), dict) else {}
+        )
         self.server_cfg: dict[str, Any] = config.get("server", {})
         xgcode_cfg = config.get("xgcode") if isinstance(config.get("xgcode"), dict) else {}
         raw_scan_bytes = xgcode_cfg.get("metadata_scan_bytes", DEFAULT_METADATA_SCAN_BYTES)
@@ -182,17 +193,39 @@ class BridgeController:
         self._metadata_scan_bytes = metadata_scan_bytes
         self._last_job_metadata: dict[str, Any] | None = None
 
+        proxy_url_raw = str(self.proxy_cfg.get("url") or "").strip()
+        self.uses_proxy = bool(self.proxy_cfg.get("enabled")) and bool(proxy_url_raw)
+        self.proxy_url = normalize_proxy_url(proxy_url_raw) if self.uses_proxy else ""
+        self.proxy_api_key = str(self.proxy_cfg.get("api_key") or "").strip() or None
+
         self.owns_client = client is None
-        self.client = client or FlashforgeClient(
-            host=self.printer_cfg["ip"],
-            port=int(self.printer_cfg.get("port", 8899)),
-            timeout=float(self.printer_cfg.get("timeout", 5.0)),
-            transfer_timeout=float(self.printer_cfg.get("transfer_timeout", 30.0)),
-            metadata_scan_bytes=metadata_scan_bytes,
-        )
+        if client is not None:
+            self.client: Any = client
+        elif self.uses_proxy:
+            self.client = ProxyFlashforgeClient(
+                base_url=self.proxy_url,
+                api_key=self.proxy_api_key,
+                timeout=float(self.printer_cfg.get("timeout", 5.0)),
+                transfer_timeout=max(float(self.printer_cfg.get("transfer_timeout", 30.0)), 120.0),
+                metadata_scan_bytes=metadata_scan_bytes,
+            )
+        else:
+            self.client = FlashforgeClient(
+                host=self.printer_cfg["ip"],
+                port=int(self.printer_cfg.get("port", 8899)),
+                timeout=float(self.printer_cfg.get("timeout", 5.0)),
+                transfer_timeout=float(self.printer_cfg.get("transfer_timeout", 30.0)),
+                metadata_scan_bytes=metadata_scan_bytes,
+            )
         self.should_start_background = (
             (client is None) if start_background is None else bool(start_background)
         )
+
+        effective_cfg = dict(self.config)
+        if self.uses_proxy:
+            effective_printer = dict(self.printer_cfg)
+            effective_printer["camera_url"] = self.camera_url
+            effective_cfg["printer"] = effective_printer
 
         (
             self.temp_history,
@@ -200,7 +233,7 @@ class BridgeController:
             self.snapshot_manager,
             self.monitor,
         ) = build_services(
-            cfg=self.config,
+            cfg=effective_cfg,
             base_dir=self.base_dir,
             ff_client=self.client,
             orca_notify_fn=orca_notify_fn,
@@ -213,6 +246,15 @@ class BridgeController:
 
     @property
     def camera_url(self) -> str:
+        if self.uses_proxy and self.proxy_url:
+            raw_configured = str(self.printer_cfg.get("camera_url") or "").strip()
+            # Prefer HA proxy's multiplexed MJPEG stream unless user explicitly pointed elsewhere.
+            if not raw_configured or ":8080" in raw_configured:
+                base = f"{self.proxy_url}/api/v1/stream"
+                if self.proxy_api_key:
+                    return f"{base}?{urlencode({'api_key': self.proxy_api_key})}"
+                return base
+            return validate_camera_url(raw_configured)
         raw = self.printer_cfg.get(
             "camera_url", f"http://{self.printer_cfg['ip']}:8080/?action=stream"
         )
@@ -220,6 +262,12 @@ class BridgeController:
 
     @property
     def printer_ip(self) -> str:
+        return str(self.printer_cfg["ip"])
+
+    @property
+    def connection_target(self) -> str:
+        if self.uses_proxy and self.proxy_url:
+            return self.proxy_url
         return str(self.printer_cfg["ip"])
 
     @property

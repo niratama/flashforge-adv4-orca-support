@@ -1,0 +1,554 @@
+"""Flashforge Adventurer 4 protocol parsers, binary packet builder, and .gx wrapper.
+
+Self-contained (standard library only) so the HAOS local App can be deployed
+standalone under ``/addons/adventurer4_bridge/``.
+"""
+
+from __future__ import annotations
+
+import base64
+from dataclasses import dataclass
+import os
+import re
+import struct
+import zlib
+from typing import Any
+
+HEADER_MAGIC = b"\x5a\x5a\xa5\xa5"
+CHUNK_PAYLOAD_SIZE = 4096
+DEFAULT_METADATA_SCAN_BYTES = 131072
+_U16_MAX = 0xFFFF
+_U32_MAX = 0xFFFFFFFF
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+_BMP_BG_BYTE = 0x20
+_THUMB_WIDTH = 80
+_THUMB_HEIGHT = 60
+
+_PRINT_TIME_LINE_RE = re.compile(
+    r"^\s*;\s*estimated printing time(?:\s*\(([^)]*)\))?\s*=\s*(.+?)\s*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+_TIME_TOKEN_RE = re.compile(r"(\d+)\s*([dhms])", re.IGNORECASE)
+_FILAMENT_MM_RE = re.compile(
+    r"^\s*;\s*(?:filament used \[mm\]|total filament length \[mm\])\s*[=:]\s*([0-9]+(?:\.[0-9]+)?)",
+    re.IGNORECASE | re.MULTILINE,
+)
+_TEMP_CMD_RE = re.compile(r"^(?:N\d+\s+)?M(104|109|140|190)\b(.*)$", re.IGNORECASE)
+_S_PARAM_RE = re.compile(r"\bS(\d+(?:\.\d+)?)\b", re.IGNORECASE)
+_T_PARAM_RE = re.compile(r"\bT(\d+)\b", re.IGNORECASE)
+_NOZZLE_COMMENT_RE = re.compile(
+    r"^\s*;\s*(?:nozzle_temperature|first_layer_temperature)\s*=\s*([0-9]+(?:\.[0-9]+)?)",
+    re.IGNORECASE | re.MULTILINE,
+)
+_BED_COMMENT_RE = re.compile(
+    r"^\s*;\s*(?:hot_plate_temp|textured_plate_temp|cool_plate_temp|eng_plate_temp|bed_temperature|first_layer_bed_temperature)\s*=\s*([0-9]+(?:\.[0-9]+)?)",
+    re.IGNORECASE | re.MULTILINE,
+)
+_LAYER_HEIGHT_RE = re.compile(
+    r"^\s*;\s*layer_height\s*=\s*([0-9]+(?:\.[0-9]+)?)",
+    re.IGNORECASE | re.MULTILINE,
+)
+_PRINT_SPEED_RE = re.compile(
+    r"^\s*;\s*(default_print_speed|outer_wall_speed|inner_wall_speed)\s*=\s*([0-9]+(?:\.[0-9]+)?)",
+    re.IGNORECASE | re.MULTILINE,
+)
+_RAFT_LAYERS_RE = re.compile(r"^\s*;\s*raft_layers\s*=\s*(\d+)", re.IGNORECASE | re.MULTILINE)
+_ENABLE_SUPPORT_RE = re.compile(r"^\s*;\s*enable_support\s*=\s*(\d+)", re.IGNORECASE | re.MULTILINE)
+_WALL_LOOPS_RE = re.compile(r"^\s*;\s*wall_loops\s*=\s*(\d+)", re.IGNORECASE | re.MULTILINE)
+_THUMBNAIL_BLOCK_RE = re.compile(
+    r";\s*thumbnail\s+begin\s+(\d+)x(\d+)\s+\d+\s*\r?\n(.*?);\s*thumbnail\s+end",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def parse_m105(raw: str) -> dict[str, dict[str, float | None]]:
+    """Parse ~M105 temperature response."""
+    nozzle_match = re.search(
+        r"T0:\s*([0-9]+(?:\.[0-9]+)?)\s*/\s*([0-9]+(?:\.[0-9]+)?)", raw
+    )
+    bed_match = re.search(
+        r"B:\s*([0-9]+(?:\.[0-9]+)?)\s*/\s*([0-9]+(?:\.[0-9]+)?)", raw
+    )
+    return {
+        "nozzle": {
+            "actual": float(nozzle_match.group(1)) if nozzle_match else None,
+            "target": float(nozzle_match.group(2)) if nozzle_match else None,
+        },
+        "bed": {
+            "actual": float(bed_match.group(1)) if bed_match else None,
+            "target": float(bed_match.group(2)) if bed_match else None,
+        },
+    }
+
+
+def parse_m27(raw: str) -> dict[str, Any]:
+    """Parse ~M27 SD printing progress and layer info."""
+    byte_match = re.search(r"SD printing byte\s+(\d+)\s*/\s*(\d+)", raw)
+    layer_match = re.search(r"Layer:\s*(\d+)\s*/\s*(\d+)", raw)
+    layer_cur = int(layer_match.group(1)) if layer_match else None
+    layer_tot = int(layer_match.group(2)) if layer_match else None
+
+    if byte_match:
+        printed = int(byte_match.group(1))
+        total = int(byte_match.group(2))
+        percent = round((printed / total) * 100.0, 1) if total > 0 else 0.0
+        return {
+            "is_printing": total > 0 and printed < total,
+            "bytes_printed": printed,
+            "bytes_total": total,
+            "percent": percent,
+            "layer_current": layer_cur,
+            "layer_total": layer_tot,
+        }
+
+    pct_match = re.search(r"(\d+(?:\.\d+)?)%", raw)
+    percent = round(float(pct_match.group(1)), 1) if pct_match else 0.0
+    return {
+        "is_printing": False,
+        "bytes_printed": 0,
+        "bytes_total": 0,
+        "percent": percent,
+        "layer_current": layer_cur,
+        "layer_total": layer_tot,
+    }
+
+
+def parse_m119(raw: str) -> dict[str, Any]:
+    """Parse ~M119 machine status, move mode, LED state, and current file."""
+    machine_match = re.search(r"MachineStatus:\s*([^\r\n]+)", raw)
+    move_match = re.search(r"MoveMode:\s*([^\r\n]+)", raw)
+    led_match = re.search(r"LED:\s*(\d+)", raw)
+    file_match = re.search(r"CurrentFile:\s*([^\r\n]*)", raw)
+
+    current_file = file_match.group(1).strip() if file_match else None
+    if current_file == "":
+        current_file = None
+
+    machine_status = machine_match.group(1).strip() if machine_match else "UNKNOWN"
+    move_mode = move_match.group(1).strip() if move_match else "UNKNOWN"
+
+    return {
+        "machine_status": machine_status,
+        "move_mode": move_mode,
+        "led": bool(int(led_match.group(1))) if led_match else None,
+        "current_file": current_file,
+    }
+
+
+def parse_m115(raw: str) -> dict[str, str]:
+    """Parse ~M115 printer info."""
+    info: dict[str, str] = {}
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line or line == "ok" or line.startswith("CMD "):
+            continue
+        if ":" in line:
+            key, val = line.split(":", 1)
+            info[key.strip()] = val.strip()
+    return info
+
+
+def parse_m114(raw: str) -> dict[str, float | None]:
+    """Parse ~M114 current axis coordinates."""
+    def _axis(label: str) -> float | None:
+        m = re.search(rf"\b{label}:\s*(-?[0-9]+(?:\.[0-9]+)?)", raw)
+        return round(float(m.group(1)), 3) if m else None
+
+    return {
+        "x": _axis("X"),
+        "y": _axis("Y"),
+        "z": _axis("Z"),
+        "a": _axis("A"),
+        "b": _axis("B"),
+    }
+
+
+def map_simple_state(machine_status: str, move_mode: str = "") -> str:
+    """Map Adventurer 4 MachineStatus to simplified state string for legacy consumers."""
+    code = (machine_status or "").strip().upper()
+    move = (move_mode or "").strip().upper()
+    if code == "BUILDING_COMPLETED":
+        return "completed"
+    if code == "BUILDING_FROM_SD":
+        return "completed" if move == "READY" else "printing"
+    if code == "PAUSED" or move == "PAUSED":
+        return "paused"
+    if "ERROR" in code:
+        return "error"
+    return "idle"
+
+
+def sanitize_filename(filename: str) -> str:
+    """Keep only safe basename for 0:/user/<filename>."""
+    base = os.path.basename(filename.strip())
+    sanitized = re.sub(r"[^A-Za-z0-9._-]", "_", base)
+    return sanitized or "print_job.gcode"
+
+
+def normalize_storage_path(file_path: str) -> str:
+    """Validate and normalize an Adventurer 4 internal storage path (/data/<name>)."""
+    raw = file_path.strip()
+    if not raw or "\r" in raw or "\n" in raw or "\x00" in raw:
+        raise ValueError("Invalid storage file path")
+    if raw.startswith("0:/user/"):
+        raw = "/data/" + raw[len("0:/user/") :]
+    elif not raw.startswith("/data/"):
+        raw = "/data/" + raw.lstrip("/")
+    name = raw[len("/data/") :]
+    if not name or "/" in name or "\\" in name or name in {".", ".."} or ".." in name:
+        raise ValueError(f"Unsafe storage file path: {file_path!r}")
+    return f"/data/{name}"
+
+
+def build_transfer_packet(
+    seq: int, payload: bytes, crc_trailer: bool = False
+) -> bytes:
+    """Build a 4112-byte Flashforge packet (for optional packet/trailer transfer modes)."""
+    data_length = len(payload)
+    if data_length > CHUNK_PAYLOAD_SIZE:
+        raise ValueError("Payload size exceeds chunk capacity")
+    crc = zlib.crc32(payload) & 0xFFFFFFFF
+    padded = payload.ljust(CHUNK_PAYLOAD_SIZE, b"\x00")
+    if crc_trailer:
+        header = struct.pack(">4sII", HEADER_MAGIC, seq, data_length)
+        return header + padded + struct.pack(">I", crc)
+    header = struct.pack(">4sIII", HEADER_MAGIC, seq, data_length, crc)
+    return header + padded
+
+
+# ---------------------------------------------------------------------------
+# xgcode 1.0 (.gx) wrapper (80x60 24-bit BMP thumbnail + 58-byte header)
+# ---------------------------------------------------------------------------
+
+
+def _clamp_int(value: int, upper: int) -> int:
+    return max(0, min(int(value), upper))
+
+
+def _decode_scan_window(gcode_bytes: bytes, scan_bytes: int | None) -> str:
+    if scan_bytes is None or scan_bytes <= 0 or len(gcode_bytes) <= scan_bytes * 2:
+        return gcode_bytes.decode("utf-8", errors="ignore")
+    head = gcode_bytes[:scan_bytes].decode("utf-8", errors="ignore")
+    tail = gcode_bytes[-scan_bytes:].decode("utf-8", errors="ignore")
+    return f"{head}\n{tail}"
+
+
+@dataclass(frozen=True)
+class XgcodeHeader:
+    print_time: int = 0
+    filament_0_usage: int = 0
+    filament_1_usage: int = 0
+    multi_extruder_type: int = 0
+    layer_height: int = 0
+    reserved0: int = 0
+    perimeter_shells: int = 0
+    print_speed: int = 0
+    hotbed_temp: int = 0
+    extruder_0_temp: int = 0
+    extruder_1_temp: int = 0
+    reserved1: int = 0
+
+    def to_bytes(self, bmp_offset: int, gcode_offset: int) -> bytes:
+        return (
+            b"xgcode 1.0\n\x00"
+            + struct.pack("<IIII", 0, bmp_offset, gcode_offset, gcode_offset)
+            + struct.pack(
+                "<IIIHHHHHHHHH",
+                _clamp_int(self.print_time, _U32_MAX),
+                _clamp_int(self.filament_0_usage, _U32_MAX),
+                _clamp_int(self.filament_1_usage, _U32_MAX),
+                _clamp_int(self.multi_extruder_type, _U16_MAX),
+                _clamp_int(self.layer_height, _U16_MAX),
+                _clamp_int(self.reserved0, _U16_MAX),
+                _clamp_int(self.perimeter_shells, _U16_MAX),
+                _clamp_int(self.print_speed, _U16_MAX),
+                _clamp_int(self.hotbed_temp, _U16_MAX),
+                _clamp_int(self.extruder_0_temp, _U16_MAX),
+                _clamp_int(self.extruder_1_temp, _U16_MAX),
+                _clamp_int(self.reserved1, _U16_MAX),
+            )
+        )
+
+
+def _paeth_predictor(a: int, b: int, c: int) -> int:
+    p = a + b - c
+    pa = abs(p - a)
+    pb = abs(p - b)
+    pc = abs(p - c)
+    if pa <= pb and pa <= pc:
+        return a
+    if pb <= pc:
+        return b
+    return c
+
+
+def _decode_png_rgb(png_bytes: bytes) -> tuple[int, int, bytearray] | None:
+    if not png_bytes.startswith(_PNG_SIGNATURE):
+        return None
+    pos = len(_PNG_SIGNATURE)
+    width = height = bit_depth = color_type = 0
+    palette: bytes | None = None
+    trns: bytes | None = None
+    idat_parts: list[bytes] = []
+    while pos + 12 <= len(png_bytes):
+        length = struct.unpack(">I", png_bytes[pos : pos + 4])[0]
+        ctype = png_bytes[pos + 4 : pos + 8]
+        data_start = pos + 8
+        data_end = data_start + length
+        if data_end + 4 > len(png_bytes):
+            return None
+        chunk = png_bytes[data_start:data_end]
+        pos = data_end + 4
+        if ctype == b"IHDR" and length == 13:
+            width, height, bit_depth, color_type, comp, filt, interlace = struct.unpack(
+                ">IIBBBBB", chunk
+            )
+            if comp != 0 or filt != 0 or interlace != 0 or bit_depth != 8:
+                return None
+            if width <= 0 or height <= 0 or width > 1024 or height > 1024:
+                return None
+        elif ctype == b"PLTE":
+            palette = chunk
+        elif ctype == b"tRNS":
+            trns = chunk
+        elif ctype == b"IDAT":
+            idat_parts.append(chunk)
+        elif ctype == b"IEND":
+            break
+
+    bpp_map = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}
+    bpp = bpp_map.get(color_type)
+    if not width or not height or bpp is None or not idat_parts:
+        return None
+    stride = width * bpp
+    expected = (stride + 1) * height
+    try:
+        decomp = zlib.decompressobj()
+        raw = decomp.decompress(b"".join(idat_parts), expected + 1)
+    except zlib.error:
+        return None
+    if len(raw) < expected:
+        return None
+
+    rows: list[bytearray] = []
+    prev = bytearray(stride)
+    offset = 0
+    for _ in range(height):
+        ftype = raw[offset]
+        offset += 1
+        cur = bytearray(raw[offset : offset + stride])
+        offset += stride
+        if ftype == 1:
+            for i in range(bpp, stride):
+                cur[i] = (cur[i] + cur[i - bpp]) & 0xFF
+        elif ftype == 2:
+            for i in range(stride):
+                cur[i] = (cur[i] + prev[i]) & 0xFF
+        elif ftype == 3:
+            for i in range(stride):
+                left = cur[i - bpp] if i >= bpp else 0
+                cur[i] = (cur[i] + ((left + prev[i]) >> 1)) & 0xFF
+        elif ftype == 4:
+            for i in range(stride):
+                left = cur[i - bpp] if i >= bpp else 0
+                up = prev[i]
+                ul = prev[i - bpp] if i >= bpp else 0
+                cur[i] = (cur[i] + _paeth_predictor(left, up, ul)) & 0xFF
+        elif ftype != 0:
+            return None
+        rows.append(cur)
+        prev = cur
+
+    rgb = bytearray(width * height * 3)
+    dst = 0
+    for row in rows:
+        if color_type == 2:
+            rgb[dst : dst + width * 3] = row
+            dst += width * 3
+        elif color_type == 6:
+            for x in range(width):
+                s = x * 4
+                a = row[s + 3]
+                rgb[dst] = (row[s] * a + _BMP_BG_BYTE * (255 - a) + 127) // 255
+                rgb[dst + 1] = (row[s + 1] * a + _BMP_BG_BYTE * (255 - a) + 127) // 255
+                rgb[dst + 2] = (row[s + 2] * a + _BMP_BG_BYTE * (255 - a) + 127) // 255
+                dst += 3
+        elif color_type == 0:
+            for x in range(width):
+                v = row[x]
+                rgb[dst] = rgb[dst + 1] = rgb[dst + 2] = v
+                dst += 3
+        elif color_type == 4:
+            for x in range(width):
+                v = row[x * 2]
+                a = row[x * 2 + 1]
+                blended = (v * a + _BMP_BG_BYTE * (255 - a) + 127) // 255
+                rgb[dst] = rgb[dst + 1] = rgb[dst + 2] = blended
+                dst += 3
+        elif color_type == 3:
+            if palette is None:
+                return None
+            for x in range(width):
+                idx = row[x]
+                p = idx * 3
+                if p + 3 > len(palette):
+                    return None
+                a = trns[idx] if trns is not None and idx < len(trns) else 255
+                rgb[dst] = (palette[p] * a + _BMP_BG_BYTE * (255 - a) + 127) // 255
+                rgb[dst + 1] = (palette[p + 1] * a + _BMP_BG_BYTE * (255 - a) + 127) // 255
+                rgb[dst + 2] = (palette[p + 2] * a + _BMP_BG_BYTE * (255 - a) + 127) // 255
+                dst += 3
+    return width, height, rgb
+
+
+def _extract_bmp_pixels(text: str) -> bytes:
+    fallback = bytes([_BMP_BG_BYTE]) * (_THUMB_WIDTH * _THUMB_HEIGHT * 3)
+    best_png: bytes | None = None
+    best_score = -1
+    for w_s, h_s, body in _THUMBNAIL_BLOCK_RE.findall(text):
+        w, h = int(w_s), int(h_s)
+        b64_lines = [line.lstrip("; \t").strip() for line in body.splitlines()]
+        try:
+            raw = base64.b64decode("".join(b64_lines), validate=False)
+        except Exception:
+            continue
+        if not raw.startswith(_PNG_SIGNATURE):
+            continue
+        score = w * h
+        if score > best_score:
+            best_score = score
+            best_png = raw
+    if not best_png:
+        return fallback
+    decoded = _decode_png_rgb(best_png)
+    if decoded is None:
+        return fallback
+    src_w, src_h, rgb = decoded
+    scale = min(_THUMB_WIDTH / src_w, _THUMB_HEIGHT / src_h)
+    fit_w = max(1, min(_THUMB_WIDTH, round(src_w * scale)))
+    fit_h = max(1, min(_THUMB_HEIGHT, round(src_h * scale)))
+    pad_x = (_THUMB_WIDTH - fit_w) // 2
+    pad_y = (_THUMB_HEIGHT - fit_h) // 2
+    out = bytearray([_BMP_BG_BYTE] * (_THUMB_WIDTH * _THUMB_HEIGHT * 3))
+    for dy in range(fit_h):
+        sy = min(src_h - 1, int((dy + 0.5) * src_h / fit_h))
+        bmp_row = (_THUMB_HEIGHT - 1 - (pad_y + dy)) * _THUMB_WIDTH * 3
+        for dx in range(fit_w):
+            sx = min(src_w - 1, int((dx + 0.5) * src_w / fit_w))
+            s_idx = (sy * src_w + sx) * 3
+            d_idx = bmp_row + (pad_x + dx) * 3
+            out[d_idx] = rgb[s_idx + 2]
+            out[d_idx + 1] = rgb[s_idx + 1]
+            out[d_idx + 2] = rgb[s_idx]
+    return bytes(out)
+
+
+def _extract_xgcode_header(text: str) -> XgcodeHeader:
+    # Print time
+    print_time = 0
+    matches = _PRINT_TIME_LINE_RE.findall(text)
+    if matches:
+        selected = matches[0][1]
+        for mode, val in matches:
+            if mode and mode.strip().lower() == "normal mode":
+                selected = val
+                break
+        mult = {"d": 86400, "h": 3600, "m": 60, "s": 1}
+        print_time = sum(int(n) * mult[u.lower()] for n, u in _TIME_TOKEN_RE.findall(selected))
+
+    fil_m = _FILAMENT_MM_RE.search(text)
+    fil_mm = round(float(fil_m.group(1))) if fil_m else 0
+
+    nozzle = bed = 0
+    for line in text.splitlines():
+        code = line.split(";", 1)[0].strip()
+        if not code:
+            continue
+        m = _TEMP_CMD_RE.match(code)
+        if not m:
+            continue
+        s_m = _S_PARAM_RE.search(m.group(2))
+        if not s_m:
+            continue
+        t_val = round(float(s_m.group(1)))
+        if t_val <= 0:
+            continue
+        if m.group(1) in {"104", "109"} and nozzle == 0:
+            t_m = _T_PARAM_RE.search(m.group(2))
+            if t_m and int(t_m.group(1)) != 0:
+                continue
+            nozzle = t_val
+        elif m.group(1) in {"140", "190"} and bed == 0:
+            bed = t_val
+        if nozzle and bed:
+            break
+    if nozzle == 0:
+        m = _NOZZLE_COMMENT_RE.search(text)
+        if m:
+            nozzle = round(float(m.group(1)))
+    if bed == 0:
+        m = _BED_COMMENT_RE.search(text)
+        if m:
+            bed = round(float(m.group(1)))
+
+    lh_m = _LAYER_HEIGHT_RE.search(text)
+    layer_um = round(float(lh_m.group(1)) * 1000.0) if lh_m else 0
+
+    speed_found: dict[str, int] = {}
+    for k, v in _PRINT_SPEED_RE.findall(text):
+        kl = k.lower()
+        if kl not in speed_found:
+            speed_found[kl] = round(float(v))
+    speed = (
+        speed_found.get("default_print_speed")
+        or speed_found.get("outer_wall_speed")
+        or speed_found.get("inner_wall_speed")
+        or 0
+    )
+
+    raft_m = _RAFT_LAYERS_RE.search(text)
+    sup_m = _ENABLE_SUPPORT_RE.search(text)
+    multi = 0
+    if raft_m or sup_m:
+        multi = 0x01
+        if raft_m and int(raft_m.group(1)) > 0:
+            multi |= 0x04
+        if sup_m and int(sup_m.group(1)) > 0:
+            multi |= 0x08
+
+    wall_m = _WALL_LOOPS_RE.search(text)
+    shells = int(wall_m.group(1)) if wall_m else 0
+
+    return XgcodeHeader(
+        print_time=print_time,
+        filament_0_usage=fil_mm,
+        multi_extruder_type=multi,
+        layer_height=layer_um,
+        perimeter_shells=shells,
+        print_speed=speed,
+        hotbed_temp=bed,
+        extruder_0_temp=nozzle,
+    )
+
+
+def wrap_gcode_as_gx(
+    gcode_bytes: bytes,
+    metadata_scan_bytes: int | None = DEFAULT_METADATA_SCAN_BYTES,
+) -> bytes:
+    """Wrap plain ASCII G-code in a Flashforge xgcode 1.0 (.gx) container."""
+    if gcode_bytes.startswith(b"xgcode 1.0"):
+        return gcode_bytes
+
+    bmp_offset = 58
+    text = _decode_scan_window(gcode_bytes, metadata_scan_bytes)
+    pixels = _extract_bmp_pixels(text)
+    pixel_size = len(pixels)
+    bmp_header = struct.pack(
+        "<2sIHHI", b"BM", 54 + pixel_size, 0, 0, 54
+    ) + struct.pack(
+        "<IiiHHIIiiII", 40, _THUMB_WIDTH, _THUMB_HEIGHT, 1, 24, 0, pixel_size, 0, 0, 0, 0
+    )
+    bmp_bytes = bmp_header + pixels
+    gcode_offset = bmp_offset + len(bmp_bytes)
+    header = _extract_xgcode_header(text)
+    return header.to_bytes(bmp_offset=bmp_offset, gcode_offset=gcode_offset) + bmp_bytes + gcode_bytes

@@ -6,6 +6,11 @@
     "transfer_timeout": 30.0,
     "camera_url": "http://192.168.1.100:8080/?action=stream"
   },
+  "proxy": {
+    "enabled": false,
+    "url": "http://homeassistant.local:8000",
+    "api_key": ""
+  },
   "server": {
     "enabled": true,
     "host": "127.0.0.1",

@@ -205,13 +205,19 @@ class TestPluginPagesCapability(unittest.TestCase):
         try:
             reloaded = importlib.reload(orca_plugin_mod)
             orig_start = reloaded._start_bridge
-            reloaded._start_bridge = lambda *a, **kw: (None, "mocked")
+            start_calls: list[tuple] = []
+            reloaded._start_bridge = lambda *a, **kw: (start_calls.append(a) or None, "mocked")
             try:
                 pkg = reloaded.FlashforgeAdv4BridgePlugin()
                 pkg.register_capabilities()
             finally:
                 reloaded._start_bridge = orig_start
 
+            self.assertEqual(
+                start_calls,
+                [],
+                "register_capabilities() must not start bridge before permission approval",
+            )
             self.assertIn(reloaded.FlashforgeBridgeCapability, registered)
             self.assertIn(reloaded.FlashforgePagesCapability, registered)
             self.assertTrue(issubclass(reloaded.FlashforgePagesCapability, _PagesBase))

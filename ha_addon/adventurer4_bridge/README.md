@@ -1,0 +1,55 @@
+# Flashforge Adventurer 4 Bridge（HAOS ローカルカスタム App）
+
+Home Assistant OS（HAOS）上で常駐し、Flashforge Adventurer 4 実機への単一 TCP セッション（`:8899`）および単一 MJPEG カメラストリーム（`:8080`）を集約するハイブリッドゲートウェイです。
+
+> Home Assistant 2026.2 以降では旧称「アドオン（Add-on）」は **App** と呼ばれます。
+
+## 提供するエンドポイント
+
+- **TCP `:8899`**: Home Assistant の Flashforge インテグレーション向け透過プロキシ（`~M601 S1` / `~M602` 仮想化・単一ロック排他）
+- **HTTP `:8000` REST API（`/api/v1/*`）**: OrcaSlicer プラグイン・`adv4_cli.py`・Generic Camera 向け
+  - `GET /api/v1/status` / `GET /api/v1/info`
+  - `GET /api/v1/snapshot?with_led=false|true` / `GET /api/v1/stream`
+  - `POST /api/v1/print`（`.gcode` の自動 `.gx` ラップ + 実機検証済み `raw` 転送 + 造形開始）
+  - `POST /api/v1/control/{action}`（`pause`, `resume`, `cancel`, `led_on`, `led_off`, `fan_on`, `fan_off`, `steppers_enable`, `steppers_disable`, `emergency_stop`, `nozzle_temp`, `bed_temp`, `print_speed`, `home`, `move`）
+  - `GET /api/v1/files` / `GET /api/v1/files/thumbnail` / `POST /api/v1/files/start` / `POST /api/v1/raw`
+- **HTTP `:8000` OctoPrint 互換 API（`enable_octoprint_compat: true` 時）**: プラグインなしの標準 OrcaSlicer からそのまま送信可能
+  - `GET /api/version` / `GET /api/settings` / `POST /api/files/local`
+
+## HAOS への導入手順
+
+1. HAOS に Samba または Terminal & SSH で接続し、`/addons/adventurer4_bridge/` にこのディレクトリ一式（`config.yaml`, `Dockerfile`, `run.sh`, `pyproject.toml`, `proxy/`）を配置します。
+2. HA Web UI で **Settings → Apps** を開き、右下の **Install app**（日本語 UI:「アプリをインストール」等）をクリックします。
+3. 右上のメニュー（**⋮**）から **Check for updates**（アップデートを確認）を実行し、必要に応じてページを再読み込みします。
+4. 一覧に表示される **Local apps** カテゴリから **Flashforge Adventurer 4 Bridge** を選択してインストールします（`/addons/` に有効な `config.yaml` が配置されるまでは **Local apps** セクション自体は表示されません）。
+4. **Configuration** タブで以下を設定して保存します：
+   ```yaml
+   printer_ip: "192.168.1.50"
+   printer_tcp_port: 8899
+   printer_cam_url: "http://192.168.1.50:8080/?action=stream"
+   session_idle_timeout: 10.0
+   status_cache_ttl: 2.5
+   api_key: "" # LAN 保護する場合は任意のランダム文字列を設定
+   transfer_mode: "raw"
+   enable_octoprint_compat: true
+   ```
+5. **Start on boot** と **Watchdog** を有効化して起動します。
+
+## Home Assistant 側の連携設定
+
+- **Flashforge インテグレーション**: Host `127.0.0.1`（または `local-adventurer4-bridge`）、Port `8899`
+- **Generic Camera**:
+  - Still Image URL: `http://127.0.0.1:8000/api/v1/snapshot`（`api_key` 設定時は `?api_key=...` を付与）
+  - Stream Source URL: `http://127.0.0.1:8000/api/v1/stream`（`api_key` 設定時は `?api_key=...` を付与）
+
+## OrcaSlicer / CLI からの利用
+
+- **OrcaSlicer プラグイン**: プラグイン設定タブで接続モードを **HA プロキシ（HTTP）** にし、`http://<HAOS_IP>:8000`（および設定した場合は API Key）を入力。
+- **プラグイン無し OrcaSlicer**: Host Type `OctoPrint`、URL `http://<HAOS_IP>:8000`、API Key（設定時）。
+- **Linux CLI (`scripts/adv4_cli.py`)**:
+  ```bash
+  export ADV4_PROXY_URL="http://<HAOS_IP>:8000"
+  export ADV4_PROXY_API_KEY="..." # 設定した場合のみ
+  python3 scripts/adv4_cli.py status --json
+  python3 scripts/adv4_cli.py snapshot --led -o snapshots/check.jpg
+  ```

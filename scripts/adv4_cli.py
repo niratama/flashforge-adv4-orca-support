@@ -39,6 +39,7 @@ from flashforge_client import (  # noqa: E402
     _decode_scan_window,
     _extract_xgcode_header_from_text,
 )
+from proxy_client import ProxyFlashforgeClient, normalize_proxy_url  # noqa: E402
 
 
 def is_print_awaiting_confirmation(status: dict[str, Any]) -> bool:
@@ -143,6 +144,7 @@ def load_cli_config(args: argparse.Namespace) -> dict[str, Any]:
             raise CliError(f"Failed to parse config {config_path}: {exc}") from exc
 
     printer = dict(raw.get("printer") or {})
+    proxy = dict(raw.get("proxy") or {})
     cli = dict(raw.get("cli") or {})
     safety = dict(cli.get("safety") or {})
     xgcode = dict(raw.get("xgcode") or {})
@@ -174,6 +176,32 @@ def load_cli_config(args: argparse.Namespace) -> dict[str, Any]:
         or printer.get("camera_url")
         or f"http://{ip}:8080/?action=stream"
     )
+    direct_flag = bool(getattr(args, "direct", False))
+    cli_proxy_url = getattr(args, "proxy_url", None)
+    env_proxy_url = os.getenv("ADV4_PROXY_URL") or os.getenv("A4_PROXY_URL")
+    cfg_proxy_url = str(proxy.get("url") or "").strip()
+    if direct_flag:
+        proxy_enabled = False
+        proxy_url = ""
+    elif cli_proxy_url:
+        proxy_enabled = True
+        proxy_url = normalize_proxy_url(cli_proxy_url)
+    elif env_proxy_url:
+        proxy_enabled = True
+        proxy_url = normalize_proxy_url(env_proxy_url)
+    elif bool(proxy.get("enabled")) and cfg_proxy_url:
+        proxy_enabled = True
+        proxy_url = normalize_proxy_url(cfg_proxy_url)
+    else:
+        proxy_enabled = False
+        proxy_url = cfg_proxy_url
+
+    proxy_api_key = (
+        getattr(args, "proxy_api_key", None)
+        or os.getenv("ADV4_PROXY_API_KEY")
+        or str(proxy.get("api_key") or "").strip()
+        or None
+    )
     orca_bin = (
         getattr(args, "orca_bin", None)
         or os.getenv("ORCA_SLICER_BIN")
@@ -189,6 +217,11 @@ def load_cli_config(args: argparse.Namespace) -> dict[str, Any]:
             "timeout": float(timeout_raw),
             "transfer_timeout": float(transfer_timeout_raw),
             "camera_url": str(camera_url).strip(),
+        },
+        "proxy": {
+            "enabled": proxy_enabled,
+            "url": proxy_url,
+            "api_key": proxy_api_key,
         },
         "xgcode": {
             "metadata_scan_bytes": xgcode.get(
@@ -228,8 +261,17 @@ def resolve_repo_path(path_str: str) -> Path:
     return p
 
 
-def build_client(cfg: dict[str, Any]) -> FlashforgeClient:
+def build_client(cfg: dict[str, Any]) -> FlashforgeClient | ProxyFlashforgeClient:
     p = cfg["printer"]
+    proxy = cfg.get("proxy") or {}
+    if proxy.get("enabled") and proxy.get("url"):
+        return ProxyFlashforgeClient(
+            base_url=proxy["url"],
+            api_key=proxy.get("api_key"),
+            timeout=p["timeout"],
+            transfer_timeout=max(float(p["transfer_timeout"]), 120.0),
+            metadata_scan_bytes=cfg["xgcode"]["metadata_scan_bytes"],
+        )
     return FlashforgeClient(
         host=p["ip"],
         port=p["port"],
@@ -1074,7 +1116,7 @@ def send_file_to_printer(
 
 def _wait_for_print_loop(
     *,
-    client: FlashforgeClient,
+    client: FlashforgeClient | ProxyFlashforgeClient,
     cfg: dict[str, Any],
     poll_interval: float = 5.0,
     snapshot_interval: float = 0.0,
@@ -1101,10 +1143,15 @@ def _wait_for_print_loop(
             stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
             snap_path = snapshot_dir / f"snap_{stamp}.jpg"
             try:
-                capture_mjpeg_snapshot(cfg["printer"]["camera_url"], snap_path)
+                if isinstance(client, ProxyFlashforgeClient):
+                    frame = client.get_snapshot(with_led=False)
+                    snap_path.parent.mkdir(parents=True, exist_ok=True)
+                    snap_path.write_bytes(frame)
+                else:
+                    capture_mjpeg_snapshot(cfg["printer"]["camera_url"], snap_path)
                 snapshots.append(str(snap_path.resolve()))
                 last_snap_at = now
-            except CliError:
+            except (CliError, FlashforgeError):
                 pass
 
         if not active and (seen_active or is_print_awaiting_confirmation(status)):
@@ -1536,21 +1583,42 @@ def cmd_snapshot(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
         if args.out
         else Path("snapshots") / f"cli_{stamp}.jpg"
     )
-    client: FlashforgeClient | None = None
+    proxy_cfg = cfg.get("proxy") or {}
+    if proxy_cfg.get("enabled") and proxy_cfg.get("url"):
+        client = build_client(cfg)
+        try:
+            frame = client.get_snapshot(  # type: ignore[union-attr]
+                with_led=bool(args.led), timeout=args.camera_timeout
+            )
+        except FlashforgeError as exc:
+            raise CliError(f"Failed to capture snapshot via HA proxy: {exc}") from exc
+        finally:
+            client.close()
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_bytes(frame)
+        info = {
+            "path": str(out_path.resolve()),
+            "bytes": len(frame),
+            "camera_url": f"{proxy_cfg['url']}/api/v1/snapshot?with_led={'true' if args.led else 'false'}",
+        }
+        lines = [f"Saved snapshot: {info['path']} ({info['bytes']} bytes)"]
+        return _emit(info, args.json, lines)
+
+    client_direct: Any = None
     turned_led_on = False
     try:
         if args.led:
-            client = build_client(cfg)
+            client_direct = build_client(cfg)
             try:
                 was_led_on = False
                 try:
-                    status = client.get_status()
+                    status = client_direct.get_status()
                     if isinstance(status, dict) and status.get("led") is True:
                         was_led_on = True
                 except FlashforgeError:
                     was_led_on = False
                 if not was_led_on:
-                    client.set_led(True)
+                    client_direct.set_led(True)
                     turned_led_on = True
                     time.sleep(0.3)
             except FlashforgeError as exc:
@@ -1560,15 +1628,15 @@ def cmd_snapshot(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
             cfg["printer"]["camera_url"], out_path, timeout=args.camera_timeout
         )
     finally:
-        if client is not None:
+        if client_direct is not None:
             try:
                 if turned_led_on:
                     try:
-                        client.set_led(False)
+                        client_direct.set_led(False)
                     except FlashforgeError:
                         pass
             finally:
-                client.close()
+                client_direct.close()
 
     lines = [f"Saved snapshot: {info['path']} ({info['bytes']} bytes)"]
     return _emit(info, args.json, lines)
@@ -1656,6 +1724,13 @@ def build_parser() -> argparse.ArgumentParser:
         description="OrcaSlicer CLI + Flashforge Adventurer 4 print tuning and sending tool.",
     )
     parser.add_argument("--config", help="Path to config.json")
+    parser.add_argument("--proxy-url", help="HA proxy base URL (e.g. http://homeassistant.local:8000)")
+    parser.add_argument("--proxy-api-key", help="API key for HA proxy (X-Api-Key)")
+    parser.add_argument(
+        "--direct",
+        action="store_true",
+        help="Force direct TCP 8899 / camera :8080 connection even if proxy is configured",
+    )
     parser.add_argument("--ip", help="Adventurer 4 IP address")
     parser.add_argument("--port", type=int, help="Adventurer 4 TCP port (default: 8899)")
     parser.add_argument("--timeout", type=float, help="Control socket timeout in seconds")
