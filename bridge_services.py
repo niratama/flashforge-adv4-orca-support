@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import base64
 import logging
+import os
 import re
+import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -19,6 +23,183 @@ logger = logging.getLogger(__name__)
 JPEG_SOI = b"\xff\xd8"
 JPEG_EOI = b"\xff\xd9"
 _SAFE_SNAPSHOT_RE = re.compile(r"^[A-Za-z0-9_.-]+\.jpg$")
+
+VALID_NOTIFICATION_MODES: tuple[str, ...] = ("none", "os", "orca", "both")
+
+# Fixed command invocations so OrcaSlicer's audit hook matches a single persistent
+# process permission across all print jobs (dynamic title/body are passed via stdin/env).
+WINDOWS_TOAST_COMMAND = (
+    "powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command -"
+)
+MACOS_NOTIFY_COMMAND: tuple[str, ...] = ("osascript", "-")
+LINUX_NOTIFY_COMMAND: tuple[str, ...] = (
+    "sh",
+    "-c",
+    'notify-send -- "$FF_NOTIFY_TITLE" "$FF_NOTIFY_BODY"',
+)
+_WINDOWS_POWERSHELL_APP_ID = (
+    "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe"
+)
+
+
+def normalize_notification_mode(raw: Any) -> str:
+    """Normalize print completion notification mode into none|os|orca|both."""
+    val = str(raw or "").strip().lower()
+    if val in VALID_NOTIFICATION_MODES:
+        return val
+    return "none"
+
+
+def get_os_notification_process_permissions(platform: str | None = None) -> list[str]:
+    """Return the exact subprocess.Popen audit target string for the current OS."""
+    plat = (platform or sys.platform).lower()
+    if plat.startswith("win"):
+        return [WINDOWS_TOAST_COMMAND]
+    if plat == "darwin":
+        return [str(list(MACOS_NOTIFY_COMMAND))]
+    return [str(list(LINUX_NOTIFY_COMMAND))]
+
+
+def build_windows_toast_script(title: str, message: str) -> str:
+    """Build a PowerShell WinRT Toast script with UTF-8 Base64-encoded title/message."""
+    title_b64 = base64.b64encode(title.encode("utf-8")).decode("ascii")
+    msg_b64 = base64.b64encode(message.encode("utf-8")).decode("ascii")
+    return (
+        "$ErrorActionPreference = 'Stop'\n"
+        f"$t = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('{title_b64}'))\n"
+        f"$m = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('{msg_b64}'))\n"
+        "$tXml = [System.Security.SecurityElement]::Escape($t)\n"
+        "$mXml = [System.Security.SecurityElement]::Escape($m)\n"
+        "[void][Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]\n"
+        "[void][Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime]\n"
+        "$xml = New-Object Windows.Data.Xml.Dom.XmlDocument\n"
+        "$xml.LoadXml(\"<toast><visual><binding template='ToastGeneric'><text>$tXml</text><text>$mXml</text></binding></visual></toast>\")\n"
+        "$toast = [Windows.UI.Notifications.ToastNotification]::new($xml)\n"
+        f"[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{_WINDOWS_POWERSHELL_APP_ID}').Show($toast)\n"
+    )
+
+
+def send_os_notification(
+    title: str,
+    message: str,
+    *,
+    platform: str | None = None,
+    popen_fn: Callable[..., Any] = subprocess.Popen,
+    timeout: float = 10.0,
+) -> bool:
+    """Display a native OS notification using a fixed command line and stdin/env payload."""
+    plat = (platform or sys.platform).lower()
+    try:
+        if plat.startswith("win"):
+            script = build_windows_toast_script(title, message)
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+            proc = popen_fn(
+                WINDOWS_TOAST_COMMAND,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                creationflags=creationflags,
+            )
+            _, stderr = proc.communicate(input=script.encode("utf-8"), timeout=timeout)
+            if proc.returncode != 0:
+                logger.warning(
+                    "Windows toast notification exited with %s: %s",
+                    proc.returncode,
+                    (stderr or b"").decode("utf-8", errors="replace").strip(),
+                )
+                return False
+            return True
+
+        env = os.environ.copy()
+        env["FF_NOTIFY_TITLE"] = title
+        env["FF_NOTIFY_BODY"] = message
+
+        if plat == "darwin":
+            script = (
+                'display notification (system attribute "FF_NOTIFY_BODY") '
+                'with title (system attribute "FF_NOTIFY_TITLE")\n'
+            )
+            proc = popen_fn(
+                list(MACOS_NOTIFY_COMMAND),
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                env=env,
+            )
+            _, stderr = proc.communicate(input=script.encode("utf-8"), timeout=timeout)
+            if proc.returncode != 0:
+                logger.warning(
+                    "macOS notification exited with %s: %s",
+                    proc.returncode,
+                    (stderr or b"").decode("utf-8", errors="replace").strip(),
+                )
+                return False
+            return True
+
+        proc = popen_fn(
+            list(LINUX_NOTIFY_COMMAND),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            env=env,
+        )
+        _, stderr = proc.communicate(timeout=timeout)
+        if proc.returncode != 0:
+            logger.warning(
+                "Linux notification exited with %s: %s",
+                proc.returncode,
+                (stderr or b"").decode("utf-8", errors="replace").strip(),
+            )
+            return False
+        return True
+    except Exception as exc:
+        logger.warning("OS notification failed: %s", exc)
+        return False
+
+
+def is_print_awaiting_confirmation(status: dict[str, Any]) -> bool:
+    """Return True when Adv4 finished printing (100% & nozzle/bed targets == 0) awaiting OK."""
+    if not status.get("connected"):
+        return False
+    machine_status = str(status.get("machine_status") or "").strip().upper()
+    if machine_status != "BUILDING_FROM_SD":
+        return False
+    progress = status.get("progress") or {}
+    pct = progress.get("percent")
+    if pct is None:
+        return False
+    try:
+        if float(pct) < 100.0:
+            return False
+    except (TypeError, ValueError):
+        return False
+    temps = status.get("temperatures") or {}
+    nozzle_target = (temps.get("nozzle") or {}).get("target")
+    bed_target = (temps.get("bed") or {}).get("target")
+    if nozzle_target is None or bed_target is None:
+        return False
+    try:
+        return float(nozzle_target) <= 0.0 and float(bed_target) <= 0.0
+    except (TypeError, ValueError):
+        return False
+
+
+def is_actively_printing(status: dict[str, Any]) -> bool:
+    """Return True when the printer is actively printing (excluding post-print confirmation wait)."""
+    if not status.get("connected"):
+        return False
+    if is_print_awaiting_confirmation(status):
+        return False
+    machine_status = str(status.get("machine_status") or "").strip().upper()
+    if machine_status == "BUILDING_FROM_SD":
+        return True
+    progress = status.get("progress") or {}
+    return bool(progress.get("is_printing")) and machine_status not in {
+        "READY",
+        "BUILDING_COMPLETED",
+        "PAUSED",
+        "PAUSE",
+    }
 
 
 def resolve_snapshot_dir(raw_dir: str | Path, base_dir: Path) -> Path:
@@ -450,6 +631,132 @@ class CameraRelay:
                     self._cond.wait(timeout=1.5)
 
 
+class PrintCompletionNotifier:
+    """Detect print completion transitions (including Adv4 OK-wait) and dispatch notifications."""
+
+    def __init__(
+        self,
+        mode: str = "none",
+        os_notify_fn: Callable[[str, str], bool] = send_os_notification,
+        orca_notify_fn: Callable[[str, str], None] | None = None,
+        async_dispatch: bool = True,
+    ) -> None:
+        self.mode = normalize_notification_mode(mode)
+        self._os_notify_fn = os_notify_fn
+        self._orca_notify_fn = orca_notify_fn
+        self._async_dispatch = bool(async_dispatch)
+        self._lock = threading.Lock()
+        self._saw_active_print: bool = False
+        self._notified_current_job: bool = False
+        self._last_job_file: str | None = None
+
+    @property
+    def enabled(self) -> bool:
+        return self.mode != "none"
+
+    def observe_status(self, status: dict[str, Any]) -> bool:
+        """Observe a printer status snapshot and trigger notification once per completed job."""
+        if not status.get("connected"):
+            return False
+
+        machine_status = str(status.get("machine_status") or "").strip().upper()
+        current_file_raw = status.get("current_file")
+        current_file = str(current_file_raw).strip() if current_file_raw else None
+        awaiting = is_print_awaiting_confirmation(status)
+        active = is_actively_printing(status)
+
+        should_notify = False
+        completed_file: str | None = None
+        awaiting_confirm = False
+
+        with self._lock:
+            if active:
+                self._saw_active_print = True
+                self._notified_current_job = False
+                if current_file:
+                    self._last_job_file = current_file
+            elif machine_status == "BUILDING_COMPLETED" or awaiting:
+                if self._saw_active_print and not self._notified_current_job:
+                    self._notified_current_job = True
+                    self._saw_active_print = False
+                    completed_file = current_file or self._last_job_file
+                    awaiting_confirm = awaiting
+                    should_notify = True
+            elif machine_status == "READY":
+                self._saw_active_print = False
+                self._notified_current_job = False
+                self._last_job_file = None
+
+        if not should_notify:
+            return False
+
+        title = "印刷が完了しました"
+        if completed_file:
+            body = (
+                f"{completed_file}（本体で確認ボタンを押してください）"
+                if awaiting_confirm
+                else completed_file
+            )
+        else:
+            body = (
+                "造形が完了しました（本体で確認ボタンを押してください）"
+                if awaiting_confirm
+                else "造形が完了しました"
+            )
+
+        return self.notify(title, body)
+
+    def notify(self, title: str, message: str) -> bool:
+        """Send a notification according to the configured mode (none|os|orca|both)."""
+        if self.mode == "none":
+            return False
+
+        dispatched = False
+        if self.mode in {"os", "both"}:
+            dispatched = True
+            self._dispatch_os(title, message)
+        if self.mode in {"orca", "both"} and self._orca_notify_fn is not None:
+            dispatched = True
+            self._dispatch_orca(title, message)
+        return dispatched
+
+    def _dispatch_os(self, title: str, message: str) -> None:
+        def _run() -> None:
+            try:
+                self._os_notify_fn(title, message)
+            except Exception as exc:
+                logger.warning("OS notification dispatch failed: %s", exc)
+
+        if self._async_dispatch:
+            threading.Thread(
+                target=_run,
+                name="ff-print-complete-os-notify",
+                daemon=True,
+            ).start()
+        else:
+            _run()
+
+    def _dispatch_orca(self, title: str, message: str) -> None:
+        fn = self._orca_notify_fn
+        if fn is None:
+            return
+
+        def _run() -> None:
+            try:
+                fn(title, message)
+            except Exception as exc:
+                logger.warning("OrcaSlicer notification dispatch failed: %s", exc)
+
+        if self._async_dispatch:
+            threading.Thread(
+                target=_run,
+                name="ff-print-complete-orca-notify",
+                daemon=True,
+            ).start()
+        else:
+            _run()
+
+
 class BackgroundMonitor:
     """Periodically records temperature history and triggers automatic camera snapshots."""
 
@@ -461,11 +768,13 @@ class BackgroundMonitor:
         temp_history: TemperatureHistory,
         camera_relay: CameraRelay,
         snapshot_manager: SnapshotManager,
+        notifier: PrintCompletionNotifier | None = None,
     ) -> None:
         self._ff_client = ff_client
         self._temp_history = temp_history
         self._camera_relay = camera_relay
         self._snapshot_manager = snapshot_manager
+        self.notifier = notifier
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
         self._last_is_printing: bool = False
@@ -473,18 +782,17 @@ class BackgroundMonitor:
         self._next_poll_at: float = 0.0
 
     def observe_status(self, status: dict[str, Any]) -> None:
-        """Update temperature history and printing state from a fresh status response."""
+        """Update temperature history, printing state, and completion notifications."""
         self._temp_history.record(status)
         if status.get("connected"):
             self._consecutive_failures = 0
             self._next_poll_at = 0.0
-            machine_status = str(status.get("machine_status") or "").upper()
-            progress = status.get("progress") or {}
-            self._last_is_printing = bool(
-                progress.get("is_printing") or machine_status == "BUILDING_FROM_SD"
-            )
+            self._last_is_printing = is_actively_printing(status)
         else:
             self._last_is_printing = False
+
+        if self.notifier is not None:
+            self.notifier.observe_status(status)
 
         should_record = self._snapshot_manager.enabled and (
             not self._snapshot_manager.only_while_printing or self._last_is_printing
@@ -550,11 +858,15 @@ def build_services(
     cfg: dict[str, Any],
     base_dir: Path,
     ff_client: Any,
+    orca_notify_fn: Callable[[str, str], None] | None = None,
 ) -> tuple[TemperatureHistory, CameraRelay, SnapshotManager, BackgroundMonitor]:
     """Create configured TemperatureHistory, CameraRelay, SnapshotManager, and BackgroundMonitor."""
     printer_cfg = cfg.get("printer", {})
     camera_cfg = cfg.get("camera", {})
     history_cfg = cfg.get("history", {})
+    notifications_cfg = (
+        cfg.get("notifications") if isinstance(cfg.get("notifications"), dict) else {}
+    )
 
     camera_url = printer_cfg.get(
         "camera_url", f"http://{printer_cfg.get('ip', '127.0.0.1')}:8080/?action=stream"
@@ -576,10 +888,15 @@ def build_services(
         interval_seconds=float(camera_cfg.get("snapshot_interval_seconds", 60)),
         max_count=int(camera_cfg.get("snapshot_max_count", 200)),
     )
+    notifier = PrintCompletionNotifier(
+        mode=str(notifications_cfg.get("print_complete_mode", "none")),
+        orca_notify_fn=orca_notify_fn,
+    )
     monitor = BackgroundMonitor(
         ff_client=ff_client,
         temp_history=temp_history,
         camera_relay=camera_relay,
         snapshot_manager=snapshot_manager,
+        notifier=notifier,
     )
     return temp_history, camera_relay, snapshot_manager, monitor

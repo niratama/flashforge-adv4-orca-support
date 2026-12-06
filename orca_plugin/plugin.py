@@ -54,6 +54,10 @@ else:
             sys.path.insert(0, str(candidate))
 
 from bridge_controller import BridgeController  # noqa: E402
+from bridge_services import (  # noqa: E402
+    get_os_notification_process_permissions,
+    normalize_notification_mode,
+)
 from printer_agent import PrinterAgentMixin  # noqa: E402
 from server import (  # noqa: E402
     PLUGIN_ROOT,
@@ -233,7 +237,8 @@ def build_config_ui_html(
     color: var(--muted);
   }}
   input[type="text"],
-  input[type="number"] {{
+  input[type="number"],
+  select {{
     width: 100%;
     padding: 6px 8px;
     border: 1px solid var(--border);
@@ -243,8 +248,13 @@ def build_config_ui_html(
     font-size: 13px;
     font-family: inherit;
   }}
+  select option {{
+    background: var(--bg);
+    color: var(--fg);
+  }}
   input[type="text"]:focus,
-  input[type="number"]:focus {{
+  input[type="number"]:focus,
+  select:focus {{
     outline: 1px solid var(--accent);
     border-color: var(--accent);
   }}
@@ -404,6 +414,22 @@ def build_config_ui_html(
           </div>
         </div>
       </fieldset>
+
+      <fieldset>
+        <legend>印刷完了通知 (notifications)</legend>
+        <div class="field">
+          <label for="notifications_print_complete_mode">通知方法</label>
+          <select id="notifications_print_complete_mode">
+            <option value="none">なし</option>
+            <option value="os">OS トースト通知のみ</option>
+            <option value="orca">OrcaSlicer アプリ内通知のみ</option>
+            <option value="both">OS トースト ＋ OrcaSlicer アプリ内通知</option>
+          </select>
+          <div class="hint" style="margin: 4px 0 0;">
+            OS トースト通知を有効にすると、初回再読込時にプロセス実行権限の許可ダイアログが 1 回だけ表示されます（2 回目以降は不要）。
+          </div>
+        </div>
+      </fieldset>
     </div>
 
     <div class="actions">
@@ -456,6 +482,7 @@ def build_config_ui_html(
     const s = cfg.server || {{}};
     const c = cfg.camera || {{}};
     const h = cfg.history || {{}};
+    const n = cfg.notifications || {{}};
 
     document.getElementById("printer_ip").value = p.ip ?? "192.168.1.100";
     document.getElementById("printer_port").value = p.port ?? 8899;
@@ -477,6 +504,11 @@ def build_config_ui_html(
 
     document.getElementById("history_temperature_hours").value = h.temperature_hours ?? 4.0;
     document.getElementById("history_sample_interval_seconds").value = h.sample_interval_seconds ?? 5.0;
+
+    const validModes = ["none", "os", "orca", "both"];
+    const rawMode = String(n.print_complete_mode ?? "none").toLowerCase();
+    document.getElementById("notifications_print_complete_mode").value =
+      validModes.includes(rawMode) ? rawMode : "none";
   }}
 
   function readFromForm() {{
@@ -528,6 +560,9 @@ def build_config_ui_html(
       history: {{
         temperature_hours: parseFloat(document.getElementById("history_temperature_hours").value) || 4.0,
         sample_interval_seconds: parseFloat(document.getElementById("history_sample_interval_seconds").value) || 5.0
+      }},
+      notifications: {{
+        print_complete_mode: document.getElementById("notifications_print_complete_mode").value || "none"
       }}
     }};
   }}
@@ -583,6 +618,35 @@ def build_config_ui_html(
 """
 
 
+def _push_orca_notification(title: str, message: str) -> None:
+    """Push an in-app notification via orca.host.ui.push_notification when available."""
+    if orca is None or not hasattr(orca, "host") or not hasattr(orca.host, "ui"):
+        return
+    ui = orca.host.ui
+    push_fn = getattr(ui, "push_notification", None)
+    if not callable(push_fn):
+        return
+    level_enum = getattr(ui, "NotificationLevel", None)
+    level = None
+    if level_enum is not None:
+        for attr in (
+            "PrintInfoNotificationLevel",
+            "ImportantNotificationLevel",
+            "RegularNotificationLevel",
+        ):
+            level = getattr(level_enum, attr, None)
+            if level is not None:
+                break
+    text = f"{title}: {message}" if message else title
+    try:
+        if level is not None:
+            push_fn(level, text)
+        else:
+            push_fn(0, text)
+    except Exception as exc:
+        logger.debug("orca.host.ui.push_notification failed: %s", exc)
+
+
 def _ensure_controller_locked(cfg: dict[str, Any]) -> BridgeController:
     """Create or reuse the shared BridgeController under _bridge_lock."""
     global _controller_instance, _atexit_registered
@@ -596,7 +660,11 @@ def _ensure_controller_locked(cfg: dict[str, Any]) -> BridgeController:
             logger.warning("BridgeController restart stop failed: %s", exc)
         _controller_instance = None
 
-    controller = BridgeController(config=cfg, base_dir=resolve_plugin_data_dir(PLUGIN_DIR))
+    controller = BridgeController(
+        config=cfg,
+        base_dir=resolve_plugin_data_dir(PLUGIN_DIR),
+        orca_notify_fn=_push_orca_notification if orca is not None else None,
+    )
     controller.start()
     _controller_instance = controller
     if not _atexit_registered:
@@ -958,6 +1026,14 @@ if orca is not None:  # pragma: no cover - exercised inside OrcaSlicer 2.5.0+
             printer_cfg = cfg.get("printer", {})
             server_cfg = cfg.get("server", {})
             camera_cfg = cfg.get("camera", {})
+            notifications_cfg = (
+                cfg.get("notifications")
+                if isinstance(cfg.get("notifications"), dict)
+                else {}
+            )
+            notify_mode = normalize_notification_mode(
+                notifications_cfg.get("print_complete_mode", "none")
+            )
 
             printer_ip = printer_cfg.get("ip", "192.168.1.100")
             printer_port = int(printer_cfg.get("port", 8899))
@@ -971,7 +1047,7 @@ if orca is not None:  # pragma: no cover - exercised inside OrcaSlicer 2.5.0+
 
             if hasattr(orca, "request_permissions"):
                 temp_dir = _resolve_temp_dir()
-                perm_kwargs = dict(
+                perm_kwargs: dict[str, Any] = dict(
                     fs_read=[str(PLUGIN_DIR), str(temp_dir / "*")],
                     fs_readwrite=[str(snapshot_dir), f"{snapshot_dir}/*"],
                     network_http=[camera_url],
@@ -983,6 +1059,8 @@ if orca is not None:  # pragma: no cover - exercised inside OrcaSlicer 2.5.0+
                     ],
                     threading=True,
                 )
+                if notify_mode in {"os", "both"}:
+                    perm_kwargs["process"] = get_os_notification_process_permissions()
                 try:
                     orca.request_permissions(
                         **perm_kwargs,

@@ -222,6 +222,67 @@ class TestPluginPagesCapability(unittest.TestCase):
                 sys.modules.pop("orca", None)
             importlib.reload(orca_plugin_mod)
 
+    def test_config_ui_and_process_permission_for_notifications(self) -> None:
+        from bridge_services import get_os_notification_process_permissions
+
+        html = orca_plugin_mod.build_config_ui_html({"notifications": {"print_complete_mode": "both"}})
+        self.assertIn("notifications_print_complete_mode", html)
+        for val in ('value="none"', 'value="os"', 'value="orca"', 'value="both"'):
+            self.assertIn(val, html)
+
+        perm_calls: list[dict] = []
+
+        class _Base:
+            def __init__(self, mode: str = "none") -> None:
+                self._mode = mode
+
+            def get_config(self) -> dict:
+                return {"notifications": {"print_complete_mode": self._mode}}
+
+        class _ScriptBase:
+            pass
+
+        fake_orca = types.ModuleType("orca")
+        fake_orca.base = _Base
+        fake_orca.plugin = lambda cls: cls
+        fake_orca.script = types.SimpleNamespace(ScriptPluginCapabilityBase=_ScriptBase)
+        fake_orca.register_capability = lambda _cap_cls: None
+        fake_orca.request_permissions = lambda **kwargs: perm_calls.append(kwargs)
+
+        orig_orca = sys.modules.get("orca")
+        sys.modules["orca"] = fake_orca
+        try:
+            reloaded = importlib.reload(orca_plugin_mod)
+            orig_start = reloaded._start_bridge
+            reloaded._start_bridge = lambda *a, **kw: (None, "mocked")
+            try:
+                for mode, expect_process in (
+                    ("none", False),
+                    ("orca", False),
+                    ("os", True),
+                    ("both", True),
+                ):
+                    perm_calls.clear()
+                    pkg = reloaded.FlashforgeAdv4BridgePlugin()
+                    pkg._mode = mode
+                    pkg.register_capabilities()
+                    self.assertEqual(len(perm_calls), 1)
+                    if expect_process:
+                        self.assertEqual(
+                            perm_calls[0].get("process"),
+                            get_os_notification_process_permissions(),
+                        )
+                    else:
+                        self.assertNotIn("process", perm_calls[0])
+            finally:
+                reloaded._start_bridge = orig_start
+        finally:
+            if orig_orca is not None:
+                sys.modules["orca"] = orig_orca
+            else:
+                sys.modules.pop("orca", None)
+            importlib.reload(orca_plugin_mod)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -25,5 +25,8 @@
   },
   "xgcode": {
     "metadata_scan_bytes": 131072
+  },
+  "notifications": {
+    "print_complete_mode": "none"
   }
 }
