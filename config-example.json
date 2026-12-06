@@ -28,5 +28,16 @@
   },
   "notifications": {
     "print_complete_mode": "none"
+  },
+  "cli": {
+    "orca_bin": "orca-slicer",
+    "machine_profile": "profiles/machine/Flashforge Adventurer 4 0.4 nozzle.json",
+    "process_profile": "",
+    "filament_profile": "",
+    "runs_dir": "runs",
+    "safety": {
+      "max_nozzle_temp": 240,
+      "max_bed_temp": 110
+    }
   }
 }

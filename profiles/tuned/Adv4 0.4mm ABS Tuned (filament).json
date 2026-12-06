@@ -1,0 +1,120 @@
+{
+    "close_fan_the_first_x_layers": [
+        "4"
+    ],
+    "compatible_printers": [],
+    "cool_plate_temp": [
+        "105"
+    ],
+    "cool_plate_temp_initial_layer": [
+        "105"
+    ],
+    "default_filament_colour": [
+        "#EF5350"
+    ],
+    "eng_plate_temp": [
+        "105"
+    ],
+    "eng_plate_temp_initial_layer": [
+        "105"
+    ],
+    "fan_max_speed": [
+        "12"
+    ],
+    "fan_min_speed": [
+        "12"
+    ],
+    "filament_cost": [
+        "22"
+    ],
+    "filament_density": [
+        "1.04"
+    ],
+    "filament_deretraction_speed": [
+        "30"
+    ],
+    "filament_diameter": [
+        "1.75"
+    ],
+    "filament_end_gcode": [
+        "; filament end gcode\n"
+    ],
+    "filament_flow_ratio": [
+        "0.94"
+    ],
+    "filament_max_volumetric_speed": [
+        "3.84"
+    ],
+    "filament_retraction_length": [
+        "6"
+    ],
+    "filament_retraction_speed": [
+        "30"
+    ],
+    "filament_settings_id": [
+        "Adv4 0.4mm ABS Tuned (filament)"
+    ],
+    "filament_start_gcode": [
+        "; filament start gcode\n;right_extruder_material: ABS\n"
+    ],
+    "filament_type": [
+        "ABS"
+    ],
+    "filament_vendor": [
+        "Flashforge"
+    ],
+    "filament_z_hop": [
+        "0.2"
+    ],
+    "filament_z_hop_types": [
+        "Auto Lift"
+    ],
+    "from": "User",
+    "full_fan_speed_layer": [
+        "5"
+    ],
+    "hot_plate_temp": [
+        "105"
+    ],
+    "hot_plate_temp_initial_layer": [
+        "105"
+    ],
+    "inherits": "",
+    "is_custom_defined": "0",
+    "name": "Adv4 0.4mm ABS Tuned (filament)",
+    "nozzle_temperature": [
+        "235"
+    ],
+    "nozzle_temperature_initial_layer": [
+        "240"
+    ],
+    "nozzle_temperature_range_high": [
+        "265"
+    ],
+    "nozzle_temperature_range_low": [
+        "220"
+    ],
+    "overhang_fan_speed": [
+        "35"
+    ],
+    "slow_down_for_layer_cooling": [
+        "1"
+    ],
+    "slow_down_layer_time": [
+        "6"
+    ],
+    "slow_down_min_speed": [
+        "5"
+    ],
+    "temperature_vitrification": [
+        "100"
+    ],
+    "textured_plate_temp": [
+        "105"
+    ],
+    "textured_plate_temp_initial_layer": [
+        "105"
+    ],
+    "type": "filament",
+    "version": "2.2.0.0"
+}
