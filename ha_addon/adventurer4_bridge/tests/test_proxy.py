@@ -14,6 +14,7 @@ if str(ADDON_ROOT) not in sys.path:
 from proxy.config import Settings  # noqa: E402
 from proxy.core.camera import CameraStreamManager  # noqa: E402
 from proxy.core.session import PrinterSession  # noqa: E402
+from proxy.servers.camera_proxy import start_camera_proxy  # noqa: E402
 from proxy.servers.tcp_proxy import start_tcp_proxy  # noqa: E402
 from tests.mock_printer import MockAdventurer4Printer  # noqa: E402
 
@@ -28,6 +29,7 @@ class TestHAProxyCoreAndTcp(unittest.IsolatedAsyncioTestCase):
             session_idle_timeout=5.0,
             status_cache_ttl=1.0,
             proxy_tcp_port=0,
+            proxy_camera_port=0,
             api_key="secret-key",
             transfer_mode="raw",
         )
@@ -105,6 +107,115 @@ class TestHAProxyCoreAndTcp(unittest.IsolatedAsyncioTestCase):
         finally:
             tcp_server.close()
             await tcp_server.wait_closed()
+
+
+class TestHACameraProxy(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        self.cfg = Settings(
+            printer_ip="127.0.0.1",
+            proxy_camera_port=0,
+            api_key="secret-key",
+        )
+        self.camera = CameraStreamManager(cfg=self.cfg)
+        self.camera._running = True
+        self.camera._latest_jpeg = b"\xff\xd8mock-jpeg-8080\xff\xd9"
+        self.server = await start_camera_proxy(
+            cfg=self.cfg, camera=self.camera, host="127.0.0.1"
+        )
+        self.port = int(self.server.sockets[0].getsockname()[1])
+
+    async def asyncTearDown(self) -> None:
+        self.camera._running = False
+        self.server.close()
+        await self.server.wait_closed()
+
+    async def _raw_request(
+        self, request: bytes, *, read_until_eof: bool = True
+    ) -> tuple[bytes, bytes]:
+        reader, writer = await asyncio.open_connection("127.0.0.1", self.port)
+        try:
+            writer.write(request)
+            await writer.drain()
+            raw_headers = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=3.0)
+            if read_until_eof:
+                body = await asyncio.wait_for(reader.read(), timeout=3.0)
+            else:
+                body = await asyncio.wait_for(reader.read(4096), timeout=3.0)
+            return raw_headers, body
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    async def test_stream_endpoint_serves_mjpeg_frames(self) -> None:
+        headers, chunk = await self._raw_request(
+            b"GET /?action=stream HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n",
+            read_until_eof=False,
+        )
+        self.assertIn(b"HTTP/1.1 200 OK", headers)
+        self.assertIn(b"Content-Type: multipart/x-mixed-replace; boundary=frame", headers)
+        self.assertIn(b"--frame\r\n", chunk)
+        self.assertIn(b"Content-Type: image/jpeg\r\n", chunk)
+        self.assertIn(b"\xff\xd8mock-jpeg-8080\xff\xd9", chunk)
+
+    async def test_root_path_and_head_stream_work(self) -> None:
+        headers, body = await self._raw_request(
+            b"HEAD /?action=stream HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n",
+            read_until_eof=True,
+        )
+        self.assertIn(b"HTTP/1.1 200 OK", headers)
+        self.assertIn(b"Content-Type: multipart/x-mixed-replace; boundary=frame", headers)
+        self.assertEqual(body, b"")
+
+        root_headers, root_chunk = await self._raw_request(
+            b"GET / HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n",
+            read_until_eof=False,
+        )
+        self.assertIn(b"HTTP/1.1 200 OK", root_headers)
+        self.assertIn(b"\xff\xd8mock-jpeg-8080\xff\xd9", root_chunk)
+
+    async def test_snapshot_endpoint_and_unavailable_503(self) -> None:
+        headers, body = await self._raw_request(
+            b"GET /?action=snapshot HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n",
+            read_until_eof=True,
+        )
+        self.assertIn(b"HTTP/1.1 200 OK", headers)
+        self.assertIn(b"Content-Type: image/jpeg", headers)
+        self.assertEqual(body, b"\xff\xd8mock-jpeg-8080\xff\xd9")
+
+        self.camera._latest_jpeg = None
+        headers_503, _ = await self._raw_request(
+            b"GET /?action=snapshot HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n",
+            read_until_eof=True,
+        )
+        self.assertIn(b"HTTP/1.1 503 Service Unavailable", headers_503)
+
+    async def test_unknown_path_404_and_post_405(self) -> None:
+        headers_404, _ = await self._raw_request(
+            b"GET /?action=unknown HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n",
+            read_until_eof=True,
+        )
+        self.assertIn(b"HTTP/1.1 404 Not Found", headers_404)
+
+        headers_405, _ = await self._raw_request(
+            b"POST /?action=stream HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n",
+            read_until_eof=True,
+        )
+        self.assertIn(b"HTTP/1.1 405 Method Not Allowed", headers_405)
+
+    async def test_multiple_concurrent_stream_clients(self) -> None:
+        results = await asyncio.gather(
+            self._raw_request(
+                b"GET /?action=stream HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n",
+                read_until_eof=False,
+            ),
+            self._raw_request(
+                b"GET /?action=stream HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n",
+                read_until_eof=False,
+            ),
+        )
+        for headers, chunk in results:
+            self.assertIn(b"HTTP/1.1 200 OK", headers)
+            self.assertIn(b"\xff\xd8mock-jpeg-8080\xff\xd9", chunk)
 
 
 if __name__ == "__main__":

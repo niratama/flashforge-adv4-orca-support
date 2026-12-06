@@ -20,9 +20,11 @@ class Settings:
     status_cache_ttl: float = 2.5
     proxy_tcp_port: int = 8899
     proxy_http_port: int = 8000
+    proxy_camera_port: int = 8080
     api_key: str = ""
     transfer_mode: str = "raw"
     enable_octoprint_compat: bool = True
+    enable_camera_proxy: bool = True
     debug_logging: bool = False
     max_upload_bytes: int = 104857600
 
@@ -52,9 +54,12 @@ def load_settings(options_path: Path | None = None) -> Settings:
         status_cache_ttl=float(os.getenv("STATUS_CACHE_TTL", "2.5")),
         proxy_tcp_port=int(os.getenv("PROXY_TCP_PORT", "8899")),
         proxy_http_port=int(os.getenv("PROXY_HTTP_PORT", "8000")),
+        proxy_camera_port=int(os.getenv("PROXY_CAMERA_PORT", "8080")),
         api_key=os.getenv("ADV4_PROXY_API_KEY", os.getenv("BRIDGE_API_KEY", "")),
         transfer_mode=os.getenv("FLASHFORGE_TRANSFER_MODE", "raw"),
         enable_octoprint_compat=os.getenv("ENABLE_OCTOPRINT_COMPAT", "true").lower()
+        in {"1", "true", "yes", "on"},
+        enable_camera_proxy=os.getenv("ENABLE_CAMERA_PROXY", "true").lower()
         in {"1", "true", "yes", "on"},
         debug_logging=os.getenv("DEBUG_LOGGING", "false").lower()
         in {"1", "true", "yes", "on"},

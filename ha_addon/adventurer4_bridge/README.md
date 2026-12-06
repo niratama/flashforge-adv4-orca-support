@@ -6,7 +6,10 @@ Home Assistant OS（HAOS）上で常駐し、Flashforge Adventurer 4 実機へ�
 
 ## 提供するエンドポイント
 
-- **TCP `:8899`**: Home Assistant の Flashforge インテグレーション向け透過プロキシ（`~M601 S1` / `~M602` 仮想化・単一ロック排他）
+- **TCP `:8899`**: Home Assistant の Flashforge インテグレーション（`hass_flashforge` 等）向け透過プロキシ（`~M601 S1` / `~M602` 仮想化・単一ロック排他）
+- **HTTP `:8080` カメラプロキシ（`enable_camera_proxy: true` 時）**: `mjpg-streamer` 互換のカメラ中継エンドポイント。`joseffallman/hass_flashforge` など `:8080` 固定のクライアントから単一ストリームをそのまま共有可能（認証不要）
+  - `GET /?action=stream`（および `/`・`/stream`）: MJPEG ストリーム
+  - `GET /?action=snapshot`（および `/snapshot`）: 最新フレームの JPEG スナップショット
 - **HTTP `:8000` REST API（`/api/v1/*`）**: OrcaSlicer プラグイン・`adv4_cli.py`・Generic Camera 向け
   - `GET /api/v1/status` / `GET /api/v1/info`
   - `GET /api/v1/snapshot?with_led=false|true` / `GET /api/v1/stream`
@@ -22,7 +25,7 @@ Home Assistant OS（HAOS）上で常駐し、Flashforge Adventurer 4 実機へ�
 2. HA Web UI で **Settings → Apps** を開き、右下の **Install app**（日本語 UI:「アプリをインストール」等）をクリックします。
 3. 右上のメニュー（**⋮**）から **Check for updates**（アップデートを確認）を実行し、必要に応じてページを再読み込みします。
 4. 一覧に表示される **Local apps** カテゴリから **Flashforge Adventurer 4 Bridge** を選択してインストールします（`/addons/` に有効な `config.yaml` が配置されるまでは **Local apps** セクション自体は表示されません）。
-4. **Configuration** タブで以下を設定して保存します：
+5. **Configuration** タブで以下を設定して保存します：
    ```yaml
    printer_ip: "192.168.1.50"
    printer_tcp_port: 8899
@@ -32,14 +35,42 @@ Home Assistant OS（HAOS）上で常駐し、Flashforge Adventurer 4 実機へ�
    api_key: "" # LAN 保護する場合は任意のランダム文字列を設定
    transfer_mode: "raw"
    enable_octoprint_compat: true
+   enable_camera_proxy: true # false にすると :8080 カメラプロキシを無効化
    debug_logging: false # true にすると GET /api/v1/status 200 を含む全アクセスログと DEBUG ログを出力
    ```
-5. **Start on boot** と **Watchdog** を有効化して起動します。
+6. **Start on boot** と **Watchdog** を有効化して起動します。
+
+## 更新手順（バージョンアップ時）
+
+ローカルカスタム App のファイルを `/addons/adventurer4_bridge/` に上書き更新した場合、App 画面の **再構築（Rebuild）** を押しただけでは `config.yaml`（バージョン番号・ポート定義・設定スキーマ）が Supervisor に再読み込みされず、旧バージョンのまま再ビルドされます。以下の手順でストア再読み込み後に **Update** を実行してください。
+
+### Web UI から更新する場合
+
+1. `/addons/adventurer4_bridge/` へ最新ファイル一式を上書きコピーします（`config.yaml` を含む）。
+2. HA Web UI で **Settings → Apps → Install app**（右下のボタン）を開き、右上の **⋮** メニューから **Check for updates（アップデートを確認）** を実行します。
+3. ページを再読み込みして **Flashforge Adventurer 4 Bridge** の画面に戻り、表示された **Update（アップデート）** ボタンを実行します。
+
+### Terminal & SSH から更新する場合
+
+```bash
+# HAOS 上の config.yaml が新しいバージョンになっているか確認
+grep version /addons/adventurer4_bridge/config.yaml
+
+# ストアを再読み込みして新バージョンを検知させ、アップデート
+ha store reload
+ha apps update local_adventurer4_bridge
+# （旧 HA CLI の場合は `ha addons update local_adventurer4_bridge`）
+```
+
+> バージョン番号を変更せずにコード（`proxy/` 等）だけを差し替えた場合のみ、App 画面の **Rebuild（再構築）** でイメージを再ビルドできます。
 
 ## Home Assistant 側の連携設定
 
-- **Flashforge インテグレーション**: Host `127.0.0.1`（または `local-adventurer4-bridge`）、Port `8899`
-- **Generic Camera**:
+- **Flashforge インテグレーション（`joseffallman/hass_flashforge` 等）**:
+  - Host: `127.0.0.1`（または `local-adventurer4-bridge`）、Port: `8899`
+  - インテグレーション付属のカメラエンティティも自動的に同一ホストの `:8080`（`/?action=stream`）へ接続され、プロキシ集約済みストリームを表示できます（Generic Camera の別途追加は不要です）。
+  - ※ `:8080` を LAN へ公開したくない場合は、HA App の **Network** 設定で `8080/tcp` のホストポート割当を空にし、インテグレーション側の Host に `local-adventurer4-bridge` を指定してください。
+- **Generic Camera（任意・`:8000` 経由で認証付き利用したい場合）**:
   - Still Image URL: `http://127.0.0.1:8000/api/v1/snapshot`（`api_key` 設定時は `?api_key=...` を付与）
   - Stream Source URL: `http://127.0.0.1:8000/api/v1/stream`（`api_key` 設定時は `?api_key=...` を付与）
 

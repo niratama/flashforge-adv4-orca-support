@@ -26,7 +26,7 @@ flashforge-adv4-orca-support/
 ├── config-example.json     # プリンター・HAプロキシ・カメラ・履歴・サーバー・CLI 設定テンプレート
 ├── flashforge_client.py    # Flashforge TCP (8899) クライアント
 ├── ha_addon/
-│   └── adventurer4_bridge/ # HAOS ローカルカスタム App（TCP 8899 プロキシ + HTTP 8000 REST/OctoPrint API + カメラ集約）
+│   └── adventurer4_bridge/ # HAOS ローカルカスタム App（TCP 8899 + HTTP 8080 カメラプロキシ + HTTP 8000 REST/OctoPrint API）
 ├── orca_plugin/            # OrcaSlicer 2.5.0+ 用ゼロ依存プラグイン
 │   ├── orca-plugin.json
 │   ├── plugin.py           # エントリポイント（Script / Pages / PrinterAgent / Config UI）
@@ -215,7 +215,7 @@ OrcaSlicer の **プラグイン** 画面にある **「設定」** タブから
 
 Home Assistant と OrcaSlicer プラグイン・`adv4_cli.py` を同時稼働させると、Adventurer 4 の単一セッション制約（`:8899`）および単一カメラ接続制約（`:8080`）により競合が発生します。`ha_addon/adventurer4_bridge/` を HAOS のローカルカスタム App（旧称 Local Add-on）として常駐させると、実機接続を HAOS 側へ 1 本に集約しつつ以下を共存できます。
 
-- **Home Assistant Core**: TCP `:8899` 透過プロキシ（Flashforge インテグレーション用）＋ HTTP `:8000` `/api/v1/stream`・`/api/v1/snapshot`（Generic Camera 用）
+- **Home Assistant Core**: TCP `:8899` 透過プロキシ ＋ HTTP `:8080` カメラプロキシ（`joseffallman/hass_flashforge` のカメラエンティティにそのまま対応）＋ HTTP `:8000` `/api/v1/stream`・`/api/v1/snapshot`（Generic Camera 用）
 - **OrcaSlicer プラグイン / `adv4_cli.py`**: 共通ゼロ依存クライアント（`proxy_client.py`）経由で HTTP `:8000` REST API へ接続
 - **プラグイン無しの標準 OrcaSlicer**: OctoPrint 互換 API（`/api/version`, `/api/files/local`）経由でそのままアップロード・印刷開始可能
 

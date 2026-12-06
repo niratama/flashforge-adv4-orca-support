@@ -1,4 +1,4 @@
-"""Main entrypoint starting FastAPI (HTTP :8000) and TCP :8899 proxy together."""
+"""Main entrypoint starting FastAPI (HTTP :8000), TCP :8899, and camera HTTP :8080 proxies together."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ import uvicorn
 from proxy.config import Settings, settings as default_settings
 from proxy.core.camera import CameraStreamManager, camera_manager as default_camera
 from proxy.core.session import PrinterSession, session_manager as default_session
+from proxy.servers.camera_proxy import start_camera_proxy
 from proxy.servers.rest_api import create_api_router
 from proxy.servers.tcp_proxy import start_tcp_proxy
 
@@ -49,7 +50,12 @@ def create_app(
     *,
     enable_tcp_proxy: bool = True,
     enable_camera: bool = True,
+    enable_camera_proxy: bool | None = None,
 ) -> FastAPI:
+    camera_proxy_enabled = (
+        cfg.enable_camera_proxy if enable_camera_proxy is None else enable_camera_proxy
+    )
+
     @asynccontextmanager
     async def lifespan(fastapi_app: FastAPI) -> AsyncIterator[None]:
         configure_logging(cfg.debug_logging)
@@ -57,11 +63,17 @@ def create_app(
             camera.start()
         if enable_tcp_proxy:
             fastapi_app.state.tcp_server = await start_tcp_proxy(cfg=cfg, session=session)
+        if camera_proxy_enabled:
+            fastapi_app.state.camera_server = await start_camera_proxy(cfg=cfg, camera=camera)
         try:
             yield
         finally:
             if enable_camera:
                 camera.stop()
+            camera_server = getattr(fastapi_app.state, "camera_server", None)
+            if camera_server is not None:
+                camera_server.close()
+                await camera_server.wait_closed()
             tcp_server = getattr(fastapi_app.state, "tcp_server", None)
             if tcp_server is not None:
                 tcp_server.close()
@@ -70,7 +82,7 @@ def create_app(
 
     fastapi_app = FastAPI(
         title="Adventurer 4 Bridge Gateway",
-        version="0.1.0",
+        version="0.2.0",
         lifespan=lifespan,
     )
     fastapi_app.include_router(create_api_router(session=session, camera=camera, cfg=cfg))
