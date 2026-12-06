@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from bridge_controller import BridgeController
+from bridge_services import is_print_awaiting_confirmation
 from flashforge_client import FlashforgeTransferCancelledError
 
 logger = logging.getLogger(__name__)
@@ -152,9 +153,12 @@ def build_push_status_payload(
     fan_on: bool | None = None,
 ) -> dict[str, Any]:
     """Translate BridgeController.get_printer_status() into OrcaSlicer push_status JSON."""
-    gcode_state, mc_print_stage = map_machine_status_to_orca(
-        str(status.get("machine_status") or "")
-    )
+    if status.get("print_awaiting_confirmation") or is_print_awaiting_confirmation(status):
+        gcode_state, mc_print_stage = "FINISH", 3
+    else:
+        gcode_state, mc_print_stage = map_machine_status_to_orca(
+            str(status.get("machine_status") or "")
+        )
     temps = status.get("temperatures") or {}
     nozzle = temps.get("nozzle") or {}
     bed = temps.get("bed") or {}

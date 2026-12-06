@@ -15,9 +15,11 @@ from urllib.parse import urlparse
 from bridge_services import (
     BackgroundMonitor,
     CameraRelay,
+    PrintCompletionNotifier,
     SnapshotManager,
     TemperatureHistory,
     build_services,
+    is_print_awaiting_confirmation,
 )
 from flashforge_client import (
     DEFAULT_METADATA_SCAN_BYTES,
@@ -151,6 +153,7 @@ def build_disconnected_status(
             "bytes_total": 0,
             "percent": 0.0,
         },
+        "print_awaiting_confirmation": False,
         "position": None,
     }
     if camera_status is not None:
@@ -167,6 +170,7 @@ class BridgeController:
         base_dir: Path,
         client: FlashforgeClient | None = None,
         start_background: bool | None = None,
+        orca_notify_fn: Callable[[str, str], None] | None = None,
     ) -> None:
         self.config = config
         self.base_dir = Path(base_dir)
@@ -199,7 +203,9 @@ class BridgeController:
             cfg=self.config,
             base_dir=self.base_dir,
             ff_client=self.client,
+            orca_notify_fn=orca_notify_fn,
         )
+        self.notifier: PrintCompletionNotifier | None = self.monitor.notifier
         self._last_print_speed: int = 100
         self._last_fan_on: bool | None = None
         self._file_thumbnail_cache: dict[str, str] = {}
@@ -251,6 +257,7 @@ class BridgeController:
         try:
             status = self.client.get_full_status()
             self.monitor.observe_status(status)
+            status["print_awaiting_confirmation"] = is_print_awaiting_confirmation(status)
             status["camera"] = cam_status
             status["job_metadata"] = self._matching_job_metadata(status.get("current_file"))
             return status

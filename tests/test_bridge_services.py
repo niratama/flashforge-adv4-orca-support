@@ -240,6 +240,169 @@ class TestBridgeServices(unittest.TestCase):
         with self.assertRaises(ValueError):
             CameraRelay(camera_url="file:///etc/passwd")
 
+    def test_print_awaiting_confirmation_and_actively_printing_detection(self) -> None:
+        from bridge_services import is_actively_printing, is_print_awaiting_confirmation
+
+        printing_99 = {
+            "connected": True,
+            "machine_status": "BUILDING_FROM_SD",
+            "progress": {"is_printing": True, "percent": 99.0},
+            "temperatures": {
+                "nozzle": {"actual": 220.0, "target": 220.0},
+                "bed": {"actual": 55.0, "target": 55.0},
+            },
+        }
+        finishing_100_hot = {
+            "connected": True,
+            "machine_status": "BUILDING_FROM_SD",
+            "progress": {"is_printing": True, "percent": 100.0},
+            "temperatures": {
+                "nozzle": {"actual": 220.0, "target": 220.0},
+                "bed": {"actual": 55.0, "target": 55.0},
+            },
+        }
+        awaiting_ok = {
+            "connected": True,
+            "machine_status": "BUILDING_FROM_SD",
+            "progress": {"is_printing": True, "percent": 100.0},
+            "temperatures": {
+                "nozzle": {"actual": 180.0, "target": 0.0},
+                "bed": {"actual": 54.0, "target": 0.0},
+            },
+        }
+        ready = {
+            "connected": True,
+            "machine_status": "READY",
+            "progress": {"is_printing": False, "percent": 0.0},
+            "temperatures": {
+                "nozzle": {"actual": 30.0, "target": 0.0},
+                "bed": {"actual": 25.0, "target": 0.0},
+            },
+        }
+
+        self.assertFalse(is_print_awaiting_confirmation(printing_99))
+        self.assertTrue(is_actively_printing(printing_99))
+
+        self.assertFalse(is_print_awaiting_confirmation(finishing_100_hot))
+        self.assertTrue(is_actively_printing(finishing_100_hot))
+
+        self.assertTrue(is_print_awaiting_confirmation(awaiting_ok))
+        self.assertFalse(is_actively_printing(awaiting_ok))
+
+        self.assertFalse(is_print_awaiting_confirmation(ready))
+        self.assertFalse(is_actively_printing(ready))
+
+    def test_print_completion_notifier_transitions_and_modes(self) -> None:
+        from bridge_services import PrintCompletionNotifier
+
+        def _make_status(
+            machine_status: str,
+            percent: float,
+            nozzle_target: float,
+            bed_target: float,
+            filename: str | None = "benchy.gx",
+        ) -> dict:
+            return {
+                "connected": True,
+                "machine_status": machine_status,
+                "current_file": filename,
+                "progress": {"is_printing": machine_status == "BUILDING_FROM_SD", "percent": percent},
+                "temperatures": {
+                    "nozzle": {"actual": 180.0, "target": nozzle_target},
+                    "bed": {"actual": 50.0, "target": bed_target},
+                },
+            }
+
+        os_calls: list[tuple[str, str]] = []
+        orca_calls: list[tuple[str, str]] = []
+
+        notifier = PrintCompletionNotifier(
+            mode="both",
+            os_notify_fn=lambda t, m: (os_calls.append((t, m)) or True),
+            orca_notify_fn=lambda t, m: orca_calls.append((t, m)),
+            async_dispatch=False,
+        )
+
+        # Already awaiting confirmation at startup -> must NOT notify
+        self.assertFalse(notifier.observe_status(_make_status("BUILDING_FROM_SD", 100.0, 0.0, 0.0)))
+        self.assertEqual(os_calls, [])
+        self.assertEqual(orca_calls, [])
+
+        # Active print -> 100% still heating -> awaiting confirmation (fires once)
+        self.assertFalse(notifier.observe_status(_make_status("BUILDING_FROM_SD", 50.0, 220.0, 60.0)))
+        self.assertFalse(notifier.observe_status(_make_status("BUILDING_FROM_SD", 100.0, 220.0, 60.0)))
+        self.assertTrue(notifier.observe_status(_make_status("BUILDING_FROM_SD", 100.0, 0.0, 0.0)))
+        self.assertEqual(len(os_calls), 1)
+        self.assertEqual(len(orca_calls), 1)
+        self.assertIn("benchy.gx", os_calls[0][1])
+
+        # Subsequent polls while still awaiting confirmation -> no duplicate
+        self.assertFalse(notifier.observe_status(_make_status("BUILDING_FROM_SD", 100.0, 0.0, 0.0)))
+        self.assertEqual(len(os_calls), 1)
+
+        # User presses OK -> READY -> new print -> paused -> cancelled (READY) -> no notify
+        self.assertFalse(notifier.observe_status(_make_status("READY", 0.0, 0.0, 0.0, None)))
+        self.assertFalse(notifier.observe_status(_make_status("BUILDING_FROM_SD", 20.0, 210.0, 60.0, "cube.gx")))
+        self.assertFalse(notifier.observe_status(_make_status("PAUSED", 20.0, 210.0, 60.0, "cube.gx")))
+        self.assertFalse(notifier.observe_status(_make_status("READY", 0.0, 0.0, 0.0, None)))
+        self.assertEqual(len(os_calls), 1)
+
+        # Next print completes via BUILDING_COMPLETED -> fires again
+        self.assertFalse(notifier.observe_status(_make_status("BUILDING_FROM_SD", 80.0, 210.0, 60.0, "box.gx")))
+        self.assertTrue(notifier.observe_status(_make_status("BUILDING_COMPLETED", 100.0, 0.0, 0.0, "box.gx")))
+        self.assertEqual(len(os_calls), 2)
+        self.assertEqual(len(orca_calls), 2)
+
+        # Mode filtering: none / os / orca
+        for mode, expect_os, expect_orca in (
+            ("none", 0, 0),
+            ("os", 1, 0),
+            ("orca", 0, 1),
+        ):
+            oc: list[tuple[str, str]] = []
+            rc: list[tuple[str, str]] = []
+            n = PrintCompletionNotifier(
+                mode=mode,
+                os_notify_fn=lambda t, m, _oc=oc: (_oc.append((t, m)) or True),
+                orca_notify_fn=lambda t, m, _rc=rc: _rc.append((t, m)),
+                async_dispatch=False,
+            )
+            n.notify("T", "M")
+            self.assertEqual(len(oc), expect_os, f"mode={mode}")
+            self.assertEqual(len(rc), expect_orca, f"mode={mode}")
+
+    def test_send_os_notification_windows_uses_fixed_command_and_stdin(self) -> None:
+        import base64
+        from bridge_services import WINDOWS_TOAST_COMMAND, send_os_notification
+
+        captured: dict = {}
+
+        class _FakeProc:
+            returncode = 0
+
+            def communicate(self, input=None, timeout=None):  # noqa: A002
+                captured["stdin"] = input
+                captured["timeout"] = timeout
+                return (b"", b"")
+
+        def _fake_popen(args, **kwargs):
+            captured["args"] = args
+            captured["kwargs"] = kwargs
+            return _FakeProc()
+
+        ok = send_os_notification(
+            "印刷が完了しました",
+            "test_part.gx",
+            platform="win32",
+            popen_fn=_fake_popen,
+        )
+        self.assertTrue(ok)
+        self.assertEqual(captured["args"], WINDOWS_TOAST_COMMAND)
+        script_text = captured["stdin"].decode("utf-8")
+        self.assertIn("ToastNotificationManager", script_text)
+        self.assertIn(base64.b64encode("印刷が完了しました".encode("utf-8")).decode("ascii"), script_text)
+        self.assertIn(base64.b64encode("test_part.gx".encode("utf-8")).decode("ascii"), script_text)
+
 
 if __name__ == "__main__":
     unittest.main()

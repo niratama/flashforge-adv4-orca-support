@@ -26,6 +26,9 @@
   "xgcode": {
     "metadata_scan_bytes": 131072
   },
+  "notifications": {
+    "print_complete_mode": "none"
+  },
   "cli": {
     "orca_bin": "orca-slicer",
     "machine_profile": "profiles/machine/Flashforge Adventurer 4 0.4 nozzle.json",

@@ -1352,9 +1352,14 @@
         document.getElementById("progress-fill").style.width = `${pct}%`;
         const machineStatusEl = document.getElementById("machine-status");
         const rawStatus = data.machine_status || "UNKNOWN";
+        const awaitingConfirm = Boolean(data.connected && data.print_awaiting_confirmation);
         currentMachineStatus = data.connected ? rawStatus : "DISCONNECTED";
-        machineStatusEl.textContent = `状態: ${formatMachineStatus(rawStatus)}`;
-        machineStatusEl.title = rawStatus;
+        machineStatusEl.textContent = awaitingConfirm
+          ? "状態: 印刷完了（確認待ち）"
+          : `状態: ${formatMachineStatus(rawStatus)}`;
+        machineStatusEl.title = awaitingConfirm
+          ? `${rawStatus} (awaiting confirmation)`
+          : rawStatus;
         updateStoragePrintButton();
         updateSafetyButtons();
         updatePositionDisplay(data.position);

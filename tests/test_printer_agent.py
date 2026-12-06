@@ -117,6 +117,24 @@ class TestPrinterAgent(unittest.TestCase):
         self.assertEqual(p["subtask_name"], "part.gx")
         self.assertEqual(p["lights_report"], [{"node": "chamber_light", "mode": "on"}])
 
+    def test_build_push_status_payload_maps_awaiting_confirmation_to_finish(self) -> None:
+        payload = build_push_status_payload(
+            {
+                "connected": True,
+                "machine_status": "BUILDING_FROM_SD",
+                "current_file": "part.gx",
+                "temperatures": {
+                    "nozzle": {"actual": 175.0, "target": 0.0},
+                    "bed": {"actual": 52.0, "target": 0.0},
+                },
+                "progress": {"is_printing": True, "percent": 100.0},
+            }
+        )
+        p = payload["print"]
+        self.assertEqual(p["gcode_state"], "FINISH")
+        self.assertEqual(p["mc_print_stage"], 3)
+        self.assertEqual(p["mc_percent"], 100)
+
     def test_discovery_connect_status_push_and_disconnect(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             mock_client = MagicMock(spec=FlashforgeClient)
