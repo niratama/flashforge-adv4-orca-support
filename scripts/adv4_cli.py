@@ -1478,7 +1478,12 @@ def cmd_export_profile(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
         src = profiles_dir / f"{kind}.json"
         if not src.is_file():
             continue
-        data = json.loads(src.read_text(encoding="utf-8"))
+        data = _load_json_profile(src, kind)
+        embedded_type = str(data.get("type") or "").strip().lower()
+        if embedded_type and embedded_type != kind:
+            raise CliError(
+                f"Profile type mismatch in {src}: expected '{kind}', got '{embedded_type}'"
+            )
         preset_name = safe_base if len(targets) == 1 else f"{safe_base} ({kind})"
         data["name"] = preset_name
         data["from"] = "User"

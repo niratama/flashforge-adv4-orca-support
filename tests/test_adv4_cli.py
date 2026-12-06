@@ -348,6 +348,75 @@ class TestAdv4CliSliceAndIteration(unittest.TestCase):
             self.assertEqual(rc2, 1)
             self.assertIn("must be a JSON object", json.loads(buf2.getvalue())["error"])
 
+    def test_export_profile_handles_malformed_and_mismatched_json(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bad_run = Path(tmp) / "bad_run"
+            pdir = bad_run / "profiles"
+            pdir.mkdir(parents=True)
+            out_dir = Path(tmp) / "out"
+
+            (pdir / "filament.json").write_text("{corrupt", encoding="utf-8")
+            buf1 = io.StringIO()
+            with mock.patch("sys.stdout", buf1):
+                rc1 = adv4_cli.main(
+                    [
+                        "--json",
+                        "export-profile",
+                        "--from-run",
+                        str(bad_run),
+                        "--name",
+                        "Test",
+                        "--type",
+                        "filament",
+                        "--out-dir",
+                        str(out_dir),
+                    ]
+                )
+            self.assertEqual(rc1, 1)
+            self.assertIn("Failed to parse filament profile", json.loads(buf1.getvalue())["error"])
+
+            (pdir / "filament.json").write_text(json.dumps(["not-a-dict"]), encoding="utf-8")
+            buf2 = io.StringIO()
+            with mock.patch("sys.stdout", buf2):
+                rc2 = adv4_cli.main(
+                    [
+                        "--json",
+                        "export-profile",
+                        "--from-run",
+                        str(bad_run),
+                        "--name",
+                        "Test",
+                        "--type",
+                        "filament",
+                        "--out-dir",
+                        str(out_dir),
+                    ]
+                )
+            self.assertEqual(rc2, 1)
+            self.assertIn("must be a JSON object", json.loads(buf2.getvalue())["error"])
+
+            (pdir / "filament.json").write_text(
+                json.dumps({"type": "process", "name": "Wrong"}), encoding="utf-8"
+            )
+            buf3 = io.StringIO()
+            with mock.patch("sys.stdout", buf3):
+                rc3 = adv4_cli.main(
+                    [
+                        "--json",
+                        "export-profile",
+                        "--from-run",
+                        str(bad_run),
+                        "--name",
+                        "Test",
+                        "--type",
+                        "filament",
+                        "--out-dir",
+                        str(out_dir),
+                    ]
+                )
+            self.assertEqual(rc3, 1)
+            self.assertIn("Profile type mismatch", json.loads(buf3.getvalue())["error"])
+
     def test_inspect_gcode_metadata_uses_bounded_head_tail_reads(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "large.gcode"
