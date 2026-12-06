@@ -25,8 +25,10 @@ BASE_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = BASE_DIR / "config.json"
 
 
-def load_config(path: Path = CONFIG_PATH) -> dict[str, Any]:
-    """Load configuration from config.json with optional environment overrides."""
+def load_config(path: Path | None = None) -> dict[str, Any]:
+    """Load configuration from config.json (falling back to config-example.json) with env overrides."""
+    if path is None:
+        return _load_config(search_dirs=(BASE_DIR,))
     return _load_config(path=path)
 
 

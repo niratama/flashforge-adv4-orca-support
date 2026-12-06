@@ -324,7 +324,24 @@ def build_config_ui_html(
   <form id="cfg-form" onsubmit="return false;">
     <div class="grid">
       <fieldset>
-        <legend>プリンター接続 (printer)</legend>
+        <legend>Home Assistant プロキシ接続 (proxy)</legend>
+        <div class="checkbox-field">
+          <input id="proxy_enabled" type="checkbox" />
+          <label for="proxy_enabled">HA プロキシ（HTTP REST API）経由で接続する</label>
+        </div>
+        <div class="field">
+          <label for="proxy_url">HA プロキシ URL（IP アドレス指定推奨）</label>
+          <input id="proxy_url" type="text" placeholder="http://192.168.1.50:8000" />
+          <button type="button" class="inline-action" id="btn-sync-proxy-camera">HA プロキシ URL からカメラ URL を自動設定</button>
+        </div>
+        <div class="field">
+          <label for="proxy_api_key">HA プロキシ API Key（任意）</label>
+          <input id="proxy_api_key" type="password" placeholder="未設定の場合は空欄" autocomplete="off" />
+        </div>
+      </fieldset>
+
+      <fieldset>
+        <legend>プリンター接続 (printer / 直結モード時)</legend>
         <div class="field-row">
           <div class="field">
             <label for="printer_ip">プリンター IP アドレス</label>
@@ -479,10 +496,15 @@ def build_config_ui_html(
 
   function applyToForm(cfg) {{
     const p = cfg.printer || {{}};
+    const px = cfg.proxy || {{}};
     const s = cfg.server || {{}};
     const c = cfg.camera || {{}};
     const h = cfg.history || {{}};
     const n = cfg.notifications || {{}};
+
+    document.getElementById("proxy_enabled").checked = Boolean(px.enabled);
+    document.getElementById("proxy_url").value = px.url ?? "http://homeassistant.local:8000";
+    document.getElementById("proxy_api_key").value = px.api_key ?? "";
 
     document.getElementById("printer_ip").value = p.ip ?? "192.168.1.100";
     document.getElementById("printer_port").value = p.port ?? 8899;
@@ -512,12 +534,18 @@ def build_config_ui_html(
   }}
 
   function readFromForm() {{
+    const proxyEnabled = document.getElementById("proxy_enabled").checked;
+    const proxyUrl = document.getElementById("proxy_url").value.trim().replace(/\\/+$/, "");
+    const proxyApiKey = document.getElementById("proxy_api_key").value.trim();
     const printerIp = document.getElementById("printer_ip").value.trim();
     const printerPort = parseInt(document.getElementById("printer_port").value, 10);
     const serverHost = document.getElementById("server_host").value.trim();
     const serverPort = parseInt(document.getElementById("server_port").value, 10);
 
-    if (!printerIp) {{
+    if (proxyEnabled && !/^https?:\\/\\/[^/\\s]+/i.test(proxyUrl)) {{
+      throw new Error("HA プロキシ URL は http:// または https:// で指定してください。");
+    }}
+    if (!proxyEnabled && !printerIp) {{
       throw new Error("プリンター IP アドレスを入力してください。");
     }}
     if (!Number.isInteger(printerPort) || printerPort < 1 || printerPort > 65535) {{
@@ -531,14 +559,22 @@ def build_config_ui_html(
     }}
 
     const rawCameraUrl = document.getElementById("printer_camera_url").value.trim();
-    const cameraUrl = rawCameraUrl || ("http://" + printerIp + ":8080/?action=stream");
+    const defaultCam = proxyEnabled && proxyUrl
+      ? (proxyUrl + "/api/v1/stream")
+      : ("http://" + (printerIp || "192.168.1.100") + ":8080/?action=stream");
+    const cameraUrl = rawCameraUrl || defaultCam;
     if (!/^https?:\\/\\/[^/\\s]+/i.test(cameraUrl)) {{
       throw new Error("カメラストリーム URL は http:// または https:// で指定してください。");
     }}
 
     return {{
+      proxy: {{
+        enabled: proxyEnabled,
+        url: proxyUrl,
+        api_key: proxyApiKey
+      }},
       printer: {{
-        ip: printerIp,
+        ip: printerIp || "192.168.1.100",
         port: printerPort,
         timeout: parseFloat(document.getElementById("printer_timeout").value) || 5.0,
         transfer_timeout: parseFloat(document.getElementById("printer_transfer_timeout").value) || 30.0,
@@ -587,6 +623,11 @@ def build_config_ui_html(
   document.getElementById("btn-sync-camera").addEventListener("click", function() {{
     const ip = document.getElementById("printer_ip").value.trim() || "192.168.1.100";
     document.getElementById("printer_camera_url").value = "http://" + ip + ":8080/?action=stream";
+  }});
+
+  document.getElementById("btn-sync-proxy-camera").addEventListener("click", function() {{
+    const base = document.getElementById("proxy_url").value.trim().replace(/\\/+$/, "") || "http://homeassistant.local:8000";
+    document.getElementById("printer_camera_url").value = base + "/api/v1/stream";
   }});
 
   document.getElementById("btn-reset").addEventListener("click", function() {{
@@ -701,6 +742,15 @@ def _start_bridge(orca_config: dict[str, Any] | None = None) -> tuple[BridgeServ
                 except Exception as exc:
                     logger.warning("BridgeServer stop failed while disabling HTTP: %s", exc)
                 _bridge_instance = None
+
+            if controller.uses_proxy and not controller.proxy_api_key:
+                if _camera_server_instance is not None:
+                    try:
+                        _camera_server_instance.stop()
+                    except Exception as exc:
+                        logger.warning("CameraRelayServer stop failed in proxy mode: %s", exc)
+                    _camera_server_instance = None
+                return None, f"HTTP bridge disabled (HA proxy mode: {controller.proxy_url})"
 
             if (
                 _camera_server_instance is not None
@@ -914,6 +964,12 @@ class PagesBridgeMixin:
 
 
 def _resolve_camera_url_for_agent() -> str:
+    if (
+        _controller_instance is not None
+        and _controller_instance.uses_proxy
+        and not _controller_instance.proxy_api_key
+    ):
+        return _controller_instance.camera_url
     if _bridge_instance is not None and _bridge_instance.is_running:
         return f"http://127.0.0.1:{_bridge_instance.port}/api/camera/stream"
     if _camera_server_instance is not None and _camera_server_instance.is_running:
@@ -1024,6 +1080,7 @@ if orca is not None:  # pragma: no cover - exercised inside OrcaSlicer 2.5.0+
             orca_cfg = _extract_orca_config(self)
             cfg = resolve_effective_config(orca_cfg)
             printer_cfg = cfg.get("printer", {})
+            proxy_cfg = cfg.get("proxy") if isinstance(cfg.get("proxy"), dict) else {}
             server_cfg = cfg.get("server", {})
             camera_cfg = cfg.get("camera", {})
             notifications_cfg = (
@@ -1038,6 +1095,8 @@ if orca is not None:  # pragma: no cover - exercised inside OrcaSlicer 2.5.0+
             printer_ip = printer_cfg.get("ip", "192.168.1.100")
             printer_port = int(printer_cfg.get("port", 8899))
             camera_url = printer_cfg.get("camera_url", f"http://{printer_ip}:8080/?action=stream")
+            proxy_enabled = bool(proxy_cfg.get("enabled")) and bool(str(proxy_cfg.get("url") or "").strip())
+            proxy_url = str(proxy_cfg.get("url") or "").strip().rstrip("/")
             server_host = server_cfg.get("host", "127.0.0.1")
             server_port = int(server_cfg.get("port", 5000))
             data_dir = resolve_plugin_data_dir(PLUGIN_DIR)
@@ -1046,17 +1105,53 @@ if orca is not None:  # pragma: no cover - exercised inside OrcaSlicer 2.5.0+
                 snapshot_dir = data_dir / snapshot_dir
 
             if hasattr(orca, "request_permissions"):
+                from urllib.parse import urlparse as _urlparse
+
                 temp_dir = _resolve_temp_dir()
+                server_enabled = bool(server_cfg.get("enabled", True))
+                http_perms: list[str] = []
+                socket_perms: list[str] = []
+
+                if proxy_enabled and proxy_url:
+                    parsed_proxy = _urlparse(proxy_url)
+                    if parsed_proxy.scheme and parsed_proxy.hostname:
+                        # ProxyFlashforgeClient and CameraRelay both use http.client
+                        # directly (never urllib.request), so Python audit hooks emit
+                        # host-only http.client.connect / socket.connect events rather
+                        # than per-path urllib.Request URLs. Requesting host-level
+                        # grants avoids repeated per-endpoint prompts while covering
+                        # all /api/v1/* routes.
+                        http_perms.append(parsed_proxy.hostname)
+                        http_perms.append(
+                            f"{parsed_proxy.scheme.lower()}://{parsed_proxy.hostname}"
+                        )
+                        p_port = parsed_proxy.port or (
+                            443 if parsed_proxy.scheme.lower() == "https" else 80
+                        )
+                        socket_perms.append(f"('{parsed_proxy.hostname}', {p_port})")
+                        if str(proxy_cfg.get("api_key") or "").strip():
+                            # Local CameraRelayServer relays authenticated proxy frames
+                            # to Device/Pages views without exposing api_key in URLs.
+                            socket_perms.append("('127.0.0.1', 0)")
+                else:
+                    parsed_cam = _urlparse(camera_url)
+                    if parsed_cam.hostname:
+                        http_perms.append(parsed_cam.hostname)
+                    http_perms.append(camera_url)
+                    socket_perms.append(f"('{printer_ip}', {printer_port})")
+                    socket_perms.append("('127.0.0.1', 0)")
+
+                if server_enabled:
+                    socket_perms.append(f"('{server_host}', {server_port})")
+                    socket_perms.append(f"('127.0.0.1', {server_port})")
+
+                http_perms = list(dict.fromkeys(http_perms))
+                socket_perms = list(dict.fromkeys(socket_perms))
                 perm_kwargs: dict[str, Any] = dict(
                     fs_read=[str(PLUGIN_DIR), str(temp_dir / "*")],
                     fs_readwrite=[str(snapshot_dir), f"{snapshot_dir}/*"],
-                    network_http=[camera_url],
-                    network_socket=[
-                        f"('{printer_ip}', {printer_port})",
-                        f"('{server_host}', {server_port})",
-                        f"('127.0.0.1', {server_port})",
-                        "('127.0.0.1', 0)",
-                    ],
+                    network_http=http_perms,
+                    network_socket=socket_perms,
                     threading=True,
                 )
                 if notify_mode in {"os", "both"}:
@@ -1074,13 +1169,21 @@ if orca is not None:  # pragma: no cover - exercised inside OrcaSlicer 2.5.0+
                         logger.debug("request_permissions skipped/failed: %s", exc)
                 except Exception as exc:
                     logger.debug("request_permissions skipped/failed: %s", exc)
+            # Cache config only; do NOT start background threads/network I/O here.
+            # OrcaSlicer shows the permission approval dialog only after
+            # register_capabilities() returns, before instantiating capabilities
+            # and calling on_load().
+            global _cached_orca_config
+            if orca_cfg:
+                with _bridge_lock:
+                    _cached_orca_config = deep_merge_dicts(_cached_orca_config, orca_cfg)
+
             orca.register_capability(FlashforgeBridgeCapability)
             if _HAS_ORCA_PAGES:
                 orca.register_capability(FlashforgePagesCapability)
             if _HAS_ORCA_PRINTER_AGENT:
                 orca.register_capability(FlashforgePrinterAgent)
-            _, info = _start_bridge(orca_cfg)
-            logger.info("Flashforge Adventurer 4 Bridge registered: %s", info)
+            logger.info("Flashforge Adventurer 4 Bridge capabilities registered (awaiting permission approval & on_load)")
 
         def on_load(self) -> None:
             _, info = _start_bridge(_extract_orca_config(self))

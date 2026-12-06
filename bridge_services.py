@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import http.client
 import logging
 import os
 import re
@@ -401,15 +402,77 @@ class SnapshotManager:
         }
 
 
+class _HttpClientStreamWrapper:
+    """Thin file-like wrapper around http.client.HTTPResponse that closes its connection."""
+
+    def __init__(
+        self, conn: http.client.HTTPConnection, resp: http.client.HTTPResponse
+    ) -> None:
+        self._conn = conn
+        self._resp = resp
+
+    def read(self, size: int = -1) -> bytes:
+        return self._resp.read(size)
+
+    def close(self) -> None:
+        try:
+            self._resp.close()
+        finally:
+            try:
+                self._conn.close()
+            except Exception:
+                pass
+
+
+def _open_http_stream(
+    url: str,
+    timeout: float = 5.0,
+    headers: dict[str, str] | None = None,
+) -> _HttpClientStreamWrapper:
+    """Open an HTTP/HTTPS stream via http.client (avoids per-URL urllib.Request audits)."""
+    parsed = urlparse(url)
+    scheme = parsed.scheme.lower()
+    if scheme not in {"http", "https"} or not parsed.hostname:
+        raise ValueError(f"Unsupported camera URL scheme or host: {url!r}")
+    port = parsed.port or (443 if scheme == "https" else 80)
+    path = parsed.path or "/"
+    if parsed.query:
+        path = f"{path}?{parsed.query}"
+    req_headers = {"User-Agent": "flashforge-adv4-bridge/0.1"}
+    if headers:
+        req_headers.update(headers)
+    conn: http.client.HTTPConnection = (
+        http.client.HTTPSConnection(parsed.hostname, port, timeout=timeout)
+        if scheme == "https"
+        else http.client.HTTPConnection(parsed.hostname, port, timeout=timeout)
+    )
+    try:
+        conn.request("GET", path, headers=req_headers)
+        resp = conn.getresponse()
+        if resp.status >= 400:
+            status, reason = resp.status, resp.reason
+            resp.close()
+            conn.close()
+            raise urllib.error.HTTPError(url, status, reason, resp.headers, None)
+        return _HttpClientStreamWrapper(conn, resp)
+    except Exception:
+        try:
+            conn.close()
+        except Exception:
+            pass
+        raise
+
+
 class CameraRelay:
     """Single-connection MJPEG relay that fans out one upstream camera stream to many clients."""
 
     def __init__(
         self,
         camera_url: str,
-        opener: Callable[..., Any] = urllib.request.urlopen,
+        opener: Callable[..., Any] = _open_http_stream,
         idle_grace_seconds: float = 5.0,
         connect_timeout: float = 5.0,
+        headers: dict[str, str] | None = None,
     ) -> None:
         parsed = urlparse(camera_url)
         if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
@@ -418,6 +481,7 @@ class CameraRelay:
         self._opener = opener
         self.idle_grace_seconds = idle_grace_seconds
         self.connect_timeout = connect_timeout
+        self._headers = dict(headers) if headers else None
 
         self._cond = threading.Condition()
         self._latest_frame: bytes | None = None
@@ -577,7 +641,14 @@ class CameraRelay:
             response = None
             try:
                 logger.info("Connecting camera relay to %s", self.camera_url)
-                response = self._opener(self.camera_url, timeout=self.connect_timeout)
+                if self._headers and self._opener is _open_http_stream:
+                    response = self._opener(
+                        self.camera_url,
+                        timeout=self.connect_timeout,
+                        headers=self._headers,
+                    )
+                else:
+                    response = self._opener(self.camera_url, timeout=self.connect_timeout)
                 with self._cond:
                     self._active_response = response
                     self._upstream_connected = True
@@ -608,7 +679,17 @@ class CameraRelay:
                         frame = bytes(buf[: end + 2])
                         del buf[: end + 2]
                         self._publish_frame(frame)
-            except (urllib.error.URLError, OSError, ValueError) as exc:
+            except PermissionError as exc:
+                with self._cond:
+                    self._last_error = f"Permission denied for camera URL: {exc}"
+                    self._thread = None
+                logger.warning(
+                    "Camera relay permission denied (%s); stopping auto-retry: %s",
+                    self.camera_url,
+                    exc,
+                )
+                return
+            except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as exc:
                 with self._cond:
                     self._last_error = str(exc)
                 logger.warning("Camera relay connection ended (%s): %s", self.camera_url, exc)
@@ -859,6 +940,7 @@ def build_services(
     base_dir: Path,
     ff_client: Any,
     orca_notify_fn: Callable[[str, str], None] | None = None,
+    camera_headers: dict[str, str] | None = None,
 ) -> tuple[TemperatureHistory, CameraRelay, SnapshotManager, BackgroundMonitor]:
     """Create configured TemperatureHistory, CameraRelay, SnapshotManager, and BackgroundMonitor."""
     printer_cfg = cfg.get("printer", {})
@@ -880,7 +962,7 @@ def build_services(
         retention_hours=float(history_cfg.get("temperature_hours", 4.0)),
         sample_interval_seconds=float(history_cfg.get("sample_interval_seconds", 5.0)),
     )
-    camera_relay = CameraRelay(camera_url=camera_url)
+    camera_relay = CameraRelay(camera_url=camera_url, headers=camera_headers)
     snapshot_manager = SnapshotManager(
         snapshot_dir=snapshot_dir,
         enabled=bool(camera_cfg.get("snapshot_enabled", True)),
