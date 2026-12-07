@@ -441,6 +441,21 @@ class TestFlashforgeClient(unittest.TestCase):
         self.assertEqual(body2.count(b";layer_count:"), 1)
         self.assertEqual(body2.count(b";layer:"), 2)
 
+    def test_extract_xgcode_header_maps_filament_type_to_material_id(self) -> None:
+        cases = [
+            (b"; filament_type = ABS\n", 0xFF00),
+            (b"; filament_type = PLA\n", 0xFF01),
+            (b"; filament_type = PC\n", 0xFF05),
+            (b"; filament_type = PETG\n", 0xFF07),
+            (b"; filament_type = ASA\n", 0xFF09),
+            (b"; filament_type = PETG-CF\n", 0xFF0E),
+            (b"; filament_type = PLA-CF\n", 0xFF0F),
+            (b"; right_extruder_material: HS PLA\n", 0xFF16),
+        ]
+        for gcode, expected in cases:
+            hdr = extract_xgcode_header(gcode)
+            self.assertEqual(hdr.reserved1, expected, f"failed for {gcode!r}")
+
 
 if __name__ == "__main__":
     unittest.main()

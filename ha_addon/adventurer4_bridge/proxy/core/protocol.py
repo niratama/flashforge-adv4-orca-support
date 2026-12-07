@@ -55,6 +55,24 @@ _PRINT_SPEED_RE = re.compile(
 _RAFT_LAYERS_RE = re.compile(r"^\s*;\s*raft_layers\s*=\s*(\d+)", re.IGNORECASE | re.MULTILINE)
 _ENABLE_SUPPORT_RE = re.compile(r"^\s*;\s*enable_support\s*=\s*(\d+)", re.IGNORECASE | re.MULTILINE)
 _WALL_LOOPS_RE = re.compile(r"^\s*;\s*wall_loops\s*=\s*(\d+)", re.IGNORECASE | re.MULTILINE)
+_FILAMENT_TYPE_RE = re.compile(
+    r"^\s*;\s*(?:filament_type|right_extruder_material)\s*[=:]\s*(.+?)\s*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+_FLASHFORGE_MATERIAL_IDS: dict[str, int] = {
+    "ABS": 0x00,
+    "PLA": 0x01,
+    "PC": 0x05,
+    "PETG": 0x07,
+    "ASA": 0x09,
+    "PETG-CF": 0x0E,
+    "PETG-CF10": 0x0E,
+    "PLA-CF": 0x0F,
+    "PLA-CF10": 0x0F,
+    "HS PLA": 0x16,
+    "HS-PLA": 0x16,
+    "PLA-HS": 0x16,
+}
 _THUMBNAIL_BLOCK_RE = re.compile(
     r";\s*thumbnail\s+begin\s+(\d+)x(\d+)\s+\d+\s*\r?\n(.*?);\s*thumbnail\s+end",
     re.IGNORECASE | re.DOTALL,
@@ -451,6 +469,28 @@ def _extract_bmp_pixels(text: str) -> bytes:
     return bytes(out)
 
 
+def _parse_material_flags(text: str) -> int:
+    """Map filament type comment to xgcode 0x38..0x39 (right_material_id | 0xFF00)."""
+    m = _FILAMENT_TYPE_RE.search(text)
+    if not m:
+        return 0
+    raw = m.group(1).split(";")[0].split(",")[0].strip().strip('"').strip("'").upper()
+    if not raw:
+        return 0
+    if raw in _FLASHFORGE_MATERIAL_IDS:
+        return 0xFF00 | _FLASHFORGE_MATERIAL_IDS[raw]
+    if "PLA-CF" in raw:
+        return 0xFF00 | 0x0F
+    if "PETG-CF" in raw:
+        return 0xFF00 | 0x0E
+    if "HS PLA" in raw or "HS-PLA" in raw:
+        return 0xFF00 | 0x16
+    for prefix in ("PETG", "PLA", "ABS", "ASA", "PC"):
+        if raw.startswith(prefix):
+            return 0xFF00 | _FLASHFORGE_MATERIAL_IDS[prefix]
+    return 0
+
+
 def _extract_xgcode_header(text: str) -> XgcodeHeader:
     # Print time
     print_time = 0
@@ -536,6 +576,7 @@ def _extract_xgcode_header(text: str) -> XgcodeHeader:
         print_speed=speed,
         hotbed_temp=bed,
         extruder_0_temp=nozzle,
+        reserved1=_parse_material_flags(text),
     )
 
 

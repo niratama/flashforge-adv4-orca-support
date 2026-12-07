@@ -67,10 +67,12 @@ class TestHAProxyCoreAndTcp(unittest.IsolatedAsyncioTestCase):
         orca_gcode = (
             b"; total layer number: 2\n"
             b"; layer_height = 0.2\n"
+            b"; filament_type = PETG\n"
             b";LAYER_CHANGE\n;Z:0.2\n;HEIGHT:0.2\nG1 X1 Y1 E1\n"
             b";LAYER_CHANGE\n;Z:0.4\n;HEIGHT:0.2\nG1 X2 Y2 E2\n"
         )
         gx = wrap_gcode_as_gx(orca_gcode)
+        self.assertEqual(struct.unpack_from("<H", gx, 0x38)[0], 0xFF07)
         body = gx[struct.unpack_from("<I", gx, 0x14)[0] :]
         self.assertTrue(body.startswith(b";layer_total_count: 2\n;layer_count: 2\n"))
         self.assertEqual(body.count(b";layer:0.20\n"), 2)
