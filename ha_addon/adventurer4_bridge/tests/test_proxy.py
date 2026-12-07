@@ -89,6 +89,7 @@ class TestHAProxyCoreAndTcp(unittest.IsolatedAsyncioTestCase):
         self.assertIn("./api/v1/print", index_html)
         self.assertIn("progress-layer", index_html)
         self.assertNotIn('"/api/v1/', index_html)
+        self.assertNotIn("api_key=", index_html)
 
     async def test_offline_printer_fails_fast_without_retrying_initial_connect(self) -> None:
         offline_cfg = Settings(
