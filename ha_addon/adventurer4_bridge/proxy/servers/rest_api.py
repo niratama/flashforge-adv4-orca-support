@@ -142,6 +142,11 @@ def create_api_router(
         return StreamingResponse(
             camera.stream_generator(),
             media_type="multipart/x-mixed-replace; boundary=frame",
+            headers={
+                "Cache-Control": "no-store, no-cache, must-revalidate",
+                "Pragma": "no-cache",
+                "X-Accel-Buffering": "no",
+            },
         )
 
     @router.post("/api/v1/print", dependencies=[Depends(require_api_key)])

@@ -493,6 +493,8 @@
     let wasConnected = false;
     let statusInFlight = false;
     let pollTimer = null;
+    let camSnapshotTimer = null;
+    let camGeneration = 0;
     let selectedFile = null;
     let toastTimer = null;
 
@@ -586,15 +588,54 @@
       }
     }
 
+    function stopSnapshotFallback() {
+      if (camSnapshotTimer) {
+        clearTimeout(camSnapshotTimer);
+        camSnapshotTimer = null;
+      }
+    }
+
+    function startSnapshotFallback(gen) {
+      stopSnapshotFallback();
+      const img = document.getElementById("cam-stream");
+      const ph = document.getElementById("cam-placeholder");
+      const tick = () => {
+        if (gen !== camGeneration) return;
+        const probe = new Image();
+        probe.onload = () => {
+          if (gen !== camGeneration) return;
+          img.onload = null;
+          img.onerror = null;
+          img.src = probe.src;
+          ph.style.display = "none";
+          camSnapshotTimer = setTimeout(tick, 1000);
+        };
+        probe.onerror = () => {
+          if (gen !== camGeneration) return;
+          ph.style.display = "block";
+          ph.textContent = "カメラに接続できません";
+          camSnapshotTimer = setTimeout(tick, 3000);
+        };
+        probe.src = withApiKeyQuery(`./api/v1/snapshot?_t=${Date.now()}`);
+      };
+      tick();
+    }
+
     function reloadStream() {
+      stopSnapshotFallback();
+      const gen = ++camGeneration;
       const img = document.getElementById("cam-stream");
       const ph = document.getElementById("cam-placeholder");
       ph.style.display = "block";
       ph.textContent = "カメラストリーム接続中...";
-      img.onload = () => { ph.style.display = "none"; };
+      img.onload = () => {
+        if (gen !== camGeneration) return;
+        ph.style.display = "none";
+      };
       img.onerror = () => {
-        ph.style.display = "block";
-        ph.textContent = "カメラに接続できません";
+        if (gen !== camGeneration) return;
+        // MJPEG stream failed (e.g. Ingress / reverse proxy buffering); fall back to snapshot polling.
+        startSnapshotFallback(gen);
       };
       img.src = withApiKeyQuery(`./api/v1/stream?_t=${Date.now()}`);
     }
@@ -859,13 +900,18 @@
     }
 
     async function refreshAll() {
+      const prevConnected = wasConnected;
       const online = await fetchStatus();
       if (online) {
-        fetchInfo();
-        loadFiles();
-        reloadStream();
+        if (prevConnected) {
+          fetchInfo();
+          loadFiles();
+          reloadStream();
+        }
       } else {
+        stopSnapshotFallback();
         document.getElementById("file-list").innerHTML = '<div class="sub-info">プリンターがオフラインです</div>';
+        document.getElementById("cam-placeholder").style.display = "block";
         document.getElementById("cam-placeholder").textContent = "プリンターがオフラインです";
       }
     }
