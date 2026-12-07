@@ -127,7 +127,7 @@
     "machine_pause_gcode": "M25",
     "before_layer_change_gcode": ";BEFORE_LAYER_CHANGE\n;[layer_z]\n;layer:[layer_height]",
     "layer_change_gcode": ";AFTER_LAYER_CHANGE\n;[layer_z]",
-    "machine_start_gcode": ";layer_total_count: [total_layer_count]\n;layer_count: [total_layer_count]\nM140 S[bed_temperature_initial_layer] T0\nM104 S[nozzle_temperature_initial_layer] T0\nM107\nG90\nG28\nM132 X Y Z A B\nG1 Z50.000 F420\nG161 X Y F3300\nM7 T0\nM6 T0\nM651 S255\n",
+    "machine_start_gcode": ";layer_total_count: [total_layer_count]\n;layer_count: [total_layer_count]\nM140 S[bed_temperature_initial_layer] T0\nM104 S[nozzle_temperature_initial_layer] T0\nM107\nG90\nG28\nM132 X Y Z A B\nG1 Z50.000 F420\nG161 X Y F3300\nM7 T0\nM6 T0\n{if filament_type[initial_tool]==\"ABS\" || filament_type[initial_tool]==\"ASA\" || filament_type[initial_tool]==\"PC\"}M652{else}M651 S255{endif}\nM108 T0\nG92 E0\nG1 X-70 Y-95 F6000\nG1 Z0.25 F420\nG1 X10 Y-95 E8 F900\nG92 E0\n",
     "machine_end_gcode": "G1 E-3 F3600\nG0 X50 Y50 F9000\nM104 S0 T0\nM140 S0 T0\nG162 Z F1800\nG28 X Y\nM132 X Y A B\nM652\nG91\nM18",
     "extruder_clearance_radius": "42.3",
     "extruder_clearance_height_to_rod": "24.93",

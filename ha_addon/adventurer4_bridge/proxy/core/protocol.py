@@ -272,7 +272,7 @@ class XgcodeHeader:
     hotbed_temp: int = 0
     extruder_0_temp: int = 0
     extruder_1_temp: int = 0
-    reserved1: int = 0
+    reserved1: int = 0xFFFF
 
     def to_bytes(self, bmp_offset: int, gcode_offset: int) -> bytes:
         return (
@@ -470,13 +470,17 @@ def _extract_bmp_pixels(text: str) -> bytes:
 
 
 def _parse_material_flags(text: str) -> int:
-    """Map filament type comment to xgcode 0x38..0x39 (right_material_id | 0xFF00)."""
+    """Map filament type comment to xgcode 0x38..0x39 (right_material_id | 0xFF00).
+
+    Returns 0xFFFF when missing or unrecognized so single-nozzle machines keep
+    left_material_id=0xFF and unknown materials are not mislabeled as ABS (0x00).
+    """
     m = _FILAMENT_TYPE_RE.search(text)
     if not m:
-        return 0
+        return 0xFFFF
     raw = m.group(1).split(";")[0].split(",")[0].strip().strip('"').strip("'").upper()
     if not raw:
-        return 0
+        return 0xFFFF
     if raw in _FLASHFORGE_MATERIAL_IDS:
         return 0xFF00 | _FLASHFORGE_MATERIAL_IDS[raw]
     if "PLA-CF" in raw:
@@ -488,7 +492,7 @@ def _parse_material_flags(text: str) -> int:
     for prefix in ("PETG", "PLA", "ABS", "ASA", "PC"):
         if raw.startswith(prefix):
             return 0xFF00 | _FLASHFORGE_MATERIAL_IDS[prefix]
-    return 0
+    return 0xFFFF
 
 
 def _extract_xgcode_header(text: str) -> XgcodeHeader:

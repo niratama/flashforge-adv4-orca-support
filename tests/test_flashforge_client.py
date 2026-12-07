@@ -225,7 +225,7 @@ class TestFlashforgeClient(unittest.TestCase):
                 60,    # hotbed_temp (from M140 S60)
                 205,   # extruder_0_temp (from M104 S205, prioritized over comment)
                 0,     # extruder_1_temp
-                0,     # reserved1
+                0xFFFF,  # material_flags (unknown right + unused left)
             ),
         )
 
@@ -451,6 +451,8 @@ class TestFlashforgeClient(unittest.TestCase):
             (b"; filament_type = PETG-CF\n", 0xFF0E),
             (b"; filament_type = PLA-CF\n", 0xFF0F),
             (b"; right_extruder_material: HS PLA\n", 0xFF16),
+            (b"; filament_type = TPU\n", 0xFFFF),
+            (b"G28\n", 0xFFFF),
         ]
         for gcode, expected in cases:
             hdr = extract_xgcode_header(gcode)

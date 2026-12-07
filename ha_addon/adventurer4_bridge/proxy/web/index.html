@@ -1095,7 +1095,11 @@
       } catch (err) {
         storageFiles = [];
         countEl.textContent = "0 件";
-        listEl.innerHTML = `<div class="storage-empty">取得失敗: ${err.message}</div>`;
+        listEl.innerHTML = "";
+        const emptyEl = document.createElement("div");
+        emptyEl.className = "storage-empty";
+        emptyEl.textContent = `取得失敗: ${err.message}`;
+        listEl.appendChild(emptyEl);
       }
     }
 

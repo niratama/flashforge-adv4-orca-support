@@ -55,7 +55,7 @@
         "Adv4 0.4mm ABS Tuned (filament)"
     ],
     "filament_start_gcode": [
-        "; filament start gcode\n;right_extruder_material: ABS\n"
+        "; filament start gcode\n;right_extruder_material: ABS\nM652\n"
     ],
     "filament_type": [
         "ABS"
