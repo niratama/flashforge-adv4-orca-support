@@ -60,6 +60,26 @@ class TestHAProxyCoreAndTcp(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.mock.uploaded_files["0:/user/demo.gx"].startswith(b"xgcode 1.0"))
         self.assertIn("0:/user/demo.gx", self.mock.started_files)
 
+    async def test_wrap_gcode_injects_flashforge_layer_comments(self) -> None:
+        from proxy.core.protocol import wrap_gcode_as_gx
+        import struct
+
+        orca_gcode = (
+            b"; total layer number: 2\n"
+            b"; layer_height = 0.2\n"
+            b";LAYER_CHANGE\n;Z:0.2\n;HEIGHT:0.2\nG1 X1 Y1 E1\n"
+            b";LAYER_CHANGE\n;Z:0.4\n;HEIGHT:0.2\nG1 X2 Y2 E2\n"
+        )
+        gx = wrap_gcode_as_gx(orca_gcode)
+        body = gx[struct.unpack_from("<I", gx, 0x14)[0] :]
+        self.assertTrue(body.startswith(b";layer_total_count: 2\n;layer_count: 2\n"))
+        self.assertEqual(body.count(b";layer:0.20\n"), 2)
+
+        # Idempotent when FlashForge layer comments already exist.
+        gx2 = wrap_gcode_as_gx(body)
+        body2 = gx2[struct.unpack_from("<I", gx2, 0x14)[0] :]
+        self.assertEqual(body2, body)
+
     async def test_snapshot_with_led_does_not_deadlock_and_restores_led(self) -> None:
         self.assertFalse(self.mock.led_on)
         frame = await asyncio.wait_for(

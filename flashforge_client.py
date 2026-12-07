@@ -64,10 +64,78 @@ _THUMBNAIL_BLOCK_RE = re.compile(
     r";\s*thumbnail\s+begin\s+(\d+)x(\d+)\s+\d+\s*\r?\n(.*?);\s*thumbnail\s+end",
     re.IGNORECASE | re.DOTALL,
 )
+_FF_LAYER_LINE_RE = re.compile(rb"^;layer:\s*[0-9]+(?:\.[0-9]+)?\s*$", re.MULTILINE)
+_FF_LAYER_COUNT_RE = re.compile(rb"^;layer_count:\s*\d+\s*$", re.MULTILINE)
+_FF_LAYER_TOTAL_RE = re.compile(rb"^;layer_total_count:\s*\d+\s*$", re.MULTILINE)
+_ORCA_TOTAL_LAYERS_RE = re.compile(
+    rb"^;\s*(?:total layer number|LAYER_COUNT)\s*:\s*(\d+)\s*$",
+    re.MULTILINE | re.IGNORECASE,
+)
+_ORCA_HEIGHT_LINE_RE = re.compile(rb"^;HEIGHT:\s*([0-9]+(?:\.[0-9]+)?)\s*$")
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 _BMP_BG_BYTE = 0x20
 _THUMB_WIDTH = 80
 _THUMB_HEIGHT = 60
+
+
+def inject_flashforge_layer_comments(
+    gcode_bytes: bytes,
+    default_layer_height_mm: float = 0.2,
+) -> bytes:
+    """Inject FlashPrint-style layer comments so Adventurer 4 reports ``Layer: X/Y`` in ``~M27``.
+
+    FlashPrint (ffslicer) emits ``;layer_total_count: N``, ``;layer_count: N`` near the top
+    and ``;layer:<height>`` at each layer transition. OrcaSlicer emits ``; total layer number: N``
+    and ``;LAYER_CHANGE`` / ``;HEIGHT:<height>``. This helper fills in only the missing
+    FlashForge comments without duplicating existing ones.
+    """
+    has_layer_markers = bool(_FF_LAYER_LINE_RE.search(gcode_bytes))
+    has_layer_count = bool(_FF_LAYER_COUNT_RE.search(gcode_bytes))
+    has_layer_total = bool(_FF_LAYER_TOTAL_RE.search(gcode_bytes))
+    if has_layer_markers and has_layer_count and has_layer_total:
+        return gcode_bytes
+
+    newline = b"\r\n" if b"\r\n" in gcode_bytes[:4096] else b"\n"
+    default_h = f"{default_layer_height_mm:.2f}".encode("ascii") if default_layer_height_mm > 0 else b"0.20"
+
+    detected_layers = 0
+    if not has_layer_markers:
+        if b";LAYER_CHANGE" in gcode_bytes:
+            lines = gcode_bytes.splitlines(keepends=True)
+            out_lines: list[bytes] = []
+            total_lines = len(lines)
+            for idx, line in enumerate(lines):
+                out_lines.append(line)
+                if line.strip() == b";LAYER_CHANGE":
+                    h_bytes = default_h
+                    for lookahead in range(idx + 1, min(idx + 4, total_lines)):
+                        m = _ORCA_HEIGHT_LINE_RE.match(lines[lookahead].strip())
+                        if m:
+                            h_bytes = f"{float(m.group(1)):.2f}".encode("ascii")
+                            break
+                    out_lines.append(b";layer:" + h_bytes + newline)
+                    detected_layers += 1
+            if detected_layers > 0:
+                gcode_bytes = b"".join(out_lines)
+    else:
+        detected_layers = len(_FF_LAYER_LINE_RE.findall(gcode_bytes))
+
+    total_layers = detected_layers
+    if total_layers <= 0:
+        m_total = _ORCA_TOTAL_LAYERS_RE.search(gcode_bytes)
+        if m_total:
+            total_layers = int(m_total.group(1))
+
+    prefix_lines: list[bytes] = []
+    if total_layers > 0:
+        if not has_layer_total:
+            prefix_lines.append(f";layer_total_count: {total_layers}".encode("ascii") + newline)
+        if not has_layer_count:
+            prefix_lines.append(f";layer_count: {total_layers}".encode("ascii") + newline)
+
+    if prefix_lines:
+        gcode_bytes = b"".join(prefix_lines) + gcode_bytes
+    return gcode_bytes
 
 
 def _clamp_int(value: int, upper: int) -> int:
@@ -1118,6 +1186,10 @@ class FlashforgeClient:
             header.hotbed_temp,
         )
         gx_header = header.to_bytes(bmp_offset=bmp_offset, gcode_offset=gcode_offset)
+        gcode_bytes = inject_flashforge_layer_comments(
+            gcode_bytes,
+            default_layer_height_mm=(header.layer_height / 1000.0 if header.layer_height > 0 else 0.2),
+        )
         return gx_header + bmp_bytes + gcode_bytes
 
     @classmethod
