@@ -1,6 +1,6 @@
 name: "Flashforge Adventurer 4 Bridge"
 description: "Hybrid TCP 8899 Proxy, REST API, OctoPrint-compatible Upload API, and Camera Gateway for Flashforge Adventurer 4"
-version: "0.3.0"
+version: "0.3.1"
 slug: "adventurer4_bridge"
 init: false
 arch:
