@@ -17,7 +17,7 @@ from fastapi import (
     Query,
     UploadFile,
 )
-from fastapi.responses import HTMLResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
 from proxy.config import Settings, settings as default_settings
@@ -91,11 +91,11 @@ def create_api_router(
 ) -> APIRouter:
     router = APIRouter()
 
-    @router.get("/", response_class=HTMLResponse, include_in_schema=False)
-    async def web_dashboard() -> HTMLResponse:
+    @router.get("/", response_class=FileResponse, include_in_schema=False)
+    def web_dashboard() -> FileResponse:
         if not _WEB_INDEX_PATH.is_file():
             raise HTTPException(status_code=404, detail="Web UI asset not found")
-        return HTMLResponse(content=_WEB_INDEX_PATH.read_text(encoding="utf-8"))
+        return FileResponse(_WEB_INDEX_PATH, media_type="text/html; charset=utf-8")
 
     async def require_api_key(
         x_api_key: str | None = Header(default=None, alias="X-Api-Key"),
