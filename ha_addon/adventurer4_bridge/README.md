@@ -39,7 +39,7 @@ Home Assistant OS（HAOS）上で常駐し、Flashforge Adventurer 4 実機へ�
    enable_camera_proxy: true # false にすると :8080 カメラプロキシを無効化
    debug_logging: false # true にすると GET /api/v1/status 200 を含む全アクセスログと DEBUG ログを出力
    ```
-6. **Start on boot** と **Watchdog** を有効化して起動します。
+6. **Start on boot**・**Watchdog**・**Show in sidebar（サイドバーに表示）** を有効化して起動します（**Show in sidebar** を ON にすると、HA の左サイドバーに **Adventurer 4** が追加され、クリックひとつで Web UI を開けます）。
 
 ## 更新手順（バージョンアップ時）
 

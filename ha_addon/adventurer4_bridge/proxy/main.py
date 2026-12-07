@@ -82,7 +82,7 @@ def create_app(
 
     fastapi_app = FastAPI(
         title="Adventurer 4 Bridge Gateway",
-        version="0.3.2",
+        version="0.3.3",
         lifespan=lifespan,
     )
     fastapi_app.include_router(create_api_router(session=session, camera=camera, cfg=cfg))
