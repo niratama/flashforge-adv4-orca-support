@@ -456,6 +456,14 @@ class TestFlashforgeClient(unittest.TestCase):
             hdr = extract_xgcode_header(gcode)
             self.assertEqual(hdr.reserved1, expected, f"failed for {gcode!r}")
 
+    def test_parse_progress_extracts_layer_counts(self) -> None:
+        prog = FlashforgeClient.parse_progress(
+            "CMD M27 Received.\r\nSD printing byte 25/100\r\nLayer: 12/50\r\nok\r\n"
+        )
+        self.assertEqual(prog["percent"], 25.0)
+        self.assertEqual(prog["layer_current"], 12)
+        self.assertEqual(prog["layer_total"], 50)
+
 
 if __name__ == "__main__":
     unittest.main()

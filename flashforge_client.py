@@ -875,7 +875,11 @@ class FlashforgeClient:
 
     @staticmethod
     def parse_progress(raw: str) -> dict[str, Any]:
-        """Parse ~M27 response into byte counts and completion percentage."""
+        """Parse ~M27 response into byte counts, layer progress, and completion percentage."""
+        layer_match = re.search(r"Layer:\s*(\d+)\s*/\s*(\d+)", raw, re.IGNORECASE)
+        layer_current = int(layer_match.group(1)) if layer_match else None
+        layer_total = int(layer_match.group(2)) if layer_match else None
+
         match = re.search(r"SD printing byte\s+(\d+)\s*/\s*(\d+)", raw, re.IGNORECASE)
         if not match:
             return {
@@ -883,6 +887,8 @@ class FlashforgeClient:
                 "bytes_printed": 0,
                 "bytes_total": 0,
                 "percent": 0.0,
+                "layer_current": layer_current,
+                "layer_total": layer_total,
             }
 
         printed = int(match.group(1))
@@ -893,6 +899,8 @@ class FlashforgeClient:
             "bytes_printed": printed,
             "bytes_total": total,
             "percent": min(100.0, percent),
+            "layer_current": layer_current,
+            "layer_total": layer_total,
         }
 
     @staticmethod
