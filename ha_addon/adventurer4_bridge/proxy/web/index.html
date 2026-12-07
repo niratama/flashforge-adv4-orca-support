@@ -490,6 +490,9 @@
     const STORAGE_KEY = "adv4_bridge_api_key";
     let currentLed = null;
     let currentPrinting = false;
+    let wasConnected = false;
+    let statusInFlight = false;
+    let pollTimer = null;
     let selectedFile = null;
     let toastTimer = null;
 
@@ -553,21 +556,34 @@
     }
 
     async function apiFetch(path, options = {}) {
-      const resp = await fetch(path, {
-        ...options,
-        headers: apiHeaders(options.headers || {}),
-      });
-      if (resp.status === 401) {
-        toggleAuthBanner(true);
-        throw new Error("API Key が必要です（401）");
+      const controller = new AbortController();
+      const timeoutMs = options.timeoutMs || 8000;
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const resp = await fetch(path, {
+          ...options,
+          signal: controller.signal,
+          headers: apiHeaders(options.headers || {}),
+        });
+        if (resp.status === 401) {
+          toggleAuthBanner(true);
+          throw new Error("API Key が必要です（401）");
+        }
+        const text = await resp.text();
+        let data = null;
+        try { data = text ? JSON.parse(text) : null; } catch (_) {}
+        if (!resp.ok) {
+          throw new Error((data && data.detail) || `HTTP ${resp.status}`);
+        }
+        return data;
+      } catch (err) {
+        if (err && err.name === "AbortError") {
+          throw new Error("応答がタイムアウトしました");
+        }
+        throw err;
+      } finally {
+        clearTimeout(timer);
       }
-      const text = await resp.text();
-      let data = null;
-      try { data = text ? JSON.parse(text) : null; } catch (_) {}
-      if (!resp.ok) {
-        throw new Error((data && data.detail) || `HTTP ${resp.status}`);
-      }
-      return data;
     }
 
     function reloadStream() {
@@ -588,14 +604,22 @@
       window.open(url, "_blank", "noopener");
     }
 
+    function scheduleNextPoll(online) {
+      if (pollTimer) clearTimeout(pollTimer);
+      pollTimer = setTimeout(() => { fetchStatus(); }, online ? 3000 : 5000);
+    }
+
     async function fetchStatus() {
+      if (statusInFlight) return false;
+      statusInFlight = true;
       const dot = document.getElementById("conn-dot");
       const text = document.getElementById("conn-text");
+      let connected = false;
       try {
         const data = await apiFetch("./api/v1/status");
-        const connected = Boolean(data.connected !== false);
+        connected = Boolean(data.connected !== false);
         dot.className = `dot ${connected ? "ok" : "err"}`;
-        text.textContent = connected ? "接続済み" : "未接続";
+        text.textContent = connected ? "接続済み" : "オフライン";
 
         const nozzle = (data.temperatures && data.temperatures.nozzle) || {};
         const bed = (data.temperatures && data.temperatures.bed) || {};
@@ -641,18 +665,37 @@
         for (const btn of document.querySelectorAll(".jog-btn")) {
           btn.disabled = currentPrinting;
         }
+        if (connected && !wasConnected) {
+          fetchInfo();
+          loadFiles();
+          reloadStream();
+        }
+        wasConnected = connected;
       } catch (err) {
         dot.className = "dot err";
-        text.textContent = err.message.includes("401") ? "認証が必要" : "未接続";
+        text.textContent = err.message.includes("401") ? "認証が必要" : "オフライン";
+        document.getElementById("machine-status").textContent = "状態: オフライン";
+        if (wasConnected) {
+          document.getElementById("file-list").innerHTML = '<div class="sub-info">プリンターがオフラインです</div>';
+        }
+        wasConnected = false;
+      } finally {
+        statusInFlight = false;
+        scheduleNextPoll(connected);
       }
+      return connected;
     }
 
     async function fetchInfo() {
       try {
         const data = await apiFetch("./api/v1/info");
-        const raw = (data && data.info) || "";
-        const m = raw.match(/Machine Type:\s*(.+)/i);
-        if (m) document.getElementById("printer-model").textContent = m[1].trim();
+        const info = data && data.info;
+        if (info && typeof info === "object" && info.machine_type) {
+          document.getElementById("printer-model").textContent = String(info.machine_type).trim();
+        } else if (typeof info === "string") {
+          const m = info.match(/Machine Type:\s*(.+)/i);
+          if (m) document.getElementById("printer-model").textContent = m[1].trim();
+        }
       } catch (_) {}
     }
 
@@ -802,7 +845,7 @@
         const fd = new FormData();
         fd.append("file", selectedFile);
         fd.append("auto_start", autoStart ? "true" : "false");
-        const res = await apiFetch("./api/v1/print", { method: "POST", body: fd });
+        const res = await apiFetch("./api/v1/print", { method: "POST", body: fd, timeoutMs: 180000 });
         statusEl.textContent = `送信完了: ${res.filename} (${formatBytes(res.bytes_transferred || 0)})`;
         showToast(autoStart ? "送信して造形を開始しました" : "ファイルを送信しました", "ok");
         selectedFile = null;
@@ -815,16 +858,20 @@
       }
     }
 
-    function refreshAll() {
-      fetchStatus();
-      fetchInfo();
-      loadFiles();
-      reloadStream();
+    async function refreshAll() {
+      const online = await fetchStatus();
+      if (online) {
+        fetchInfo();
+        loadFiles();
+        reloadStream();
+      } else {
+        document.getElementById("file-list").innerHTML = '<div class="sub-info">プリンターがオフラインです</div>';
+        document.getElementById("cam-placeholder").textContent = "プリンターがオフラインです";
+      }
     }
 
     setupUpload();
     refreshAll();
-    setInterval(fetchStatus, 3000);
   </script>
 </body>
 </html>

@@ -90,6 +90,35 @@ class TestHAProxyCoreAndTcp(unittest.IsolatedAsyncioTestCase):
         self.assertIn("progress-layer", index_html)
         self.assertNotIn('"/api/v1/', index_html)
 
+    async def test_offline_printer_fails_fast_without_retrying_initial_connect(self) -> None:
+        offline_cfg = Settings(
+            printer_ip="127.0.0.1",
+            printer_tcp_port=1,
+            status_cache_ttl=2.5,
+        )
+        offline_session = PrinterSession(cfg=offline_cfg)
+        attempts = 0
+        orig_open = asyncio.open_connection
+
+        async def _counting_open(*args, **kwargs):
+            nonlocal attempts
+            attempts += 1
+            return await orig_open(*args, **kwargs)
+
+        asyncio.open_connection = _counting_open  # type: ignore[assignment]
+        try:
+            with self.assertRaises(OSError):
+                await offline_session.get_unified_status()
+            self.assertEqual(attempts, 1)
+
+            # Second call within cooldown fails fast without another TCP connect attempt.
+            with self.assertRaises(ConnectionError):
+                await offline_session.get_unified_status()
+            self.assertEqual(attempts, 1)
+        finally:
+            asyncio.open_connection = orig_open  # type: ignore[assignment]
+            await offline_session.close()
+
     async def test_snapshot_with_led_does_not_deadlock_and_restores_led(self) -> None:
         self.assertFalse(self.mock.led_on)
         frame = await asyncio.wait_for(
