@@ -129,7 +129,7 @@ def inject_flashforge_layer_comments(
                     for lookahead in range(idx + 1, min(idx + 4, total_lines)):
                         m = _ORCA_HEIGHT_LINE_RE.match(lines[lookahead].strip())
                         if m:
-                            h_bytes = f"{float(m.group(1)):.2f}".encode("ascii")
+                            h_bytes = f"{float(m.group(1).decode('ascii')):.2f}".encode("ascii")
                             break
                     out_lines.append(b";layer:" + h_bytes + newline)
                     detected_layers += 1
