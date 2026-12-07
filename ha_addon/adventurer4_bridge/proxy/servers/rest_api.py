@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+from pathlib import Path
 from typing import Any
 
 from fastapi import (
@@ -16,7 +17,7 @@ from fastapi import (
     Query,
     UploadFile,
 )
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import HTMLResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
 from proxy.config import Settings, settings as default_settings
@@ -80,12 +81,21 @@ def _verify_key(
     return False
 
 
+_WEB_INDEX_PATH = Path(__file__).resolve().parent.parent / "web" / "index.html"
+
+
 def create_api_router(
     session: PrinterSession = default_session,
     camera: CameraStreamManager = default_camera,
     cfg: Settings = default_settings,
 ) -> APIRouter:
     router = APIRouter()
+
+    @router.get("/", response_class=HTMLResponse, include_in_schema=False)
+    async def web_dashboard() -> HTMLResponse:
+        if not _WEB_INDEX_PATH.is_file():
+            raise HTTPException(status_code=404, detail="Web UI asset not found")
+        return HTMLResponse(content=_WEB_INDEX_PATH.read_text(encoding="utf-8"))
 
     async def require_api_key(
         x_api_key: str | None = Header(default=None, alias="X-Api-Key"),

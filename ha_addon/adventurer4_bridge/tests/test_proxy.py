@@ -82,6 +82,14 @@ class TestHAProxyCoreAndTcp(unittest.IsolatedAsyncioTestCase):
         body2 = gx2[struct.unpack_from("<I", gx2, 0x14)[0] :]
         self.assertEqual(body2, body)
 
+    async def test_web_ui_asset_exists_and_uses_ingress_safe_relative_paths(self) -> None:
+        index_html = (ADDON_ROOT / "proxy" / "web" / "index.html").read_text(encoding="utf-8")
+        self.assertIn("./api/v1/status", index_html)
+        self.assertIn("./api/v1/stream", index_html)
+        self.assertIn("./api/v1/print", index_html)
+        self.assertIn("progress-layer", index_html)
+        self.assertNotIn('"/api/v1/', index_html)
+
     async def test_snapshot_with_led_does_not_deadlock_and_restores_led(self) -> None:
         self.assertFalse(self.mock.led_on)
         frame = await asyncio.wait_for(

@@ -1,0 +1,830 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="dark">
+  <title>Flashforge Adventurer 4 Bridge</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --card-2: #0b1220;
+      --border: #334155;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --danger: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans JP", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 14px 20px;
+      background: var(--card-2);
+      border-bottom: 1px solid var(--border);
+    }
+    header h1 {
+      margin: 0;
+      font-size: 1.1rem;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .header-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      background: #1e293b;
+      border: 1px solid var(--border);
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--muted);
+    }
+    .dot.ok { background: var(--ok); }
+    .dot.err { background: var(--danger); }
+    .dot.warn { background: var(--warn); }
+
+    main {
+      max-width: 1240px;
+      margin: 0 auto;
+      padding: 16px;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+      gap: 16px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .card h2 {
+      margin: 0;
+      font-size: 0.98rem;
+      font-weight: 700;
+      color: #e2e8f0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .auth-banner {
+      max-width: 1240px;
+      margin: 12px auto 0;
+      padding: 12px 16px;
+      background: #422006;
+      border: 1px solid #b45309;
+      border-radius: 10px;
+      display: none;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      font-size: 0.88rem;
+    }
+    .auth-banner.visible { display: flex; }
+
+    .metrics {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 10px;
+    }
+    .metric {
+      background: var(--card-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+    }
+    .metric-label {
+      font-size: 0.78rem;
+      color: var(--muted);
+      margin-bottom: 4px;
+    }
+    .metric-val {
+      font-size: 1.45rem;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+    }
+    .metric-target {
+      font-size: 0.85rem;
+      color: var(--muted);
+      font-weight: 400;
+    }
+
+    .progress-wrap {
+      background: var(--card-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .progress-header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+      font-size: 0.88rem;
+    }
+    .progress-stats {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      font-variant-numeric: tabular-nums;
+    }
+    .progress-bar-bg {
+      height: 10px;
+      background: #0f172a;
+      border-radius: 999px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+    }
+    .progress-bar-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #0284c7, #38bdf8);
+      transition: width 0.3s ease;
+    }
+    .sub-info {
+      font-size: 0.82rem;
+      color: var(--muted);
+      word-break: break-all;
+    }
+
+    .cam-box {
+      position: relative;
+      background: #020617;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+      aspect-ratio: 4 / 3;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .cam-box img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: block;
+    }
+    .cam-placeholder {
+      position: absolute;
+      color: var(--muted);
+      font-size: 0.86rem;
+      pointer-events: none;
+    }
+
+    .row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    button {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: #334155;
+      color: var(--text);
+      padding: 7px 12px;
+      border-radius: 8px;
+      font-size: 0.85rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s ease, opacity 0.15s ease;
+    }
+    button:hover:not(:disabled) { background: #475569; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    button.primary { background: #0284c7; border-color: #0369a1; }
+    button.primary:hover:not(:disabled) { background: #0369a1; }
+    button.warn { background: #b45309; border-color: #92400e; }
+    button.warn:hover:not(:disabled) { background: #92400e; }
+    button.danger { background: #b91c1c; border-color: #991b1b; }
+    button.danger:hover:not(:disabled) { background: #991b1b; }
+
+    input[type="number"], input[type="text"], input[type="password"], select {
+      background: var(--card-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 10px;
+      font-size: 0.86rem;
+    }
+    input[type="number"] { width: 84px; }
+
+    .upload-drop {
+      border: 2px dashed var(--border);
+      border-radius: 10px;
+      padding: 16px;
+      text-align: center;
+      background: var(--card-2);
+      color: var(--muted);
+      font-size: 0.86rem;
+      cursor: pointer;
+    }
+    .upload-drop.dragover {
+      border-color: var(--accent);
+      color: var(--text);
+    }
+
+    .file-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      max-height: 280px;
+      overflow-y: auto;
+    }
+    .file-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 10px;
+      background: var(--card-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 0.84rem;
+    }
+    .file-item-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    .file-thumb {
+      width: 48px;
+      height: 36px;
+      object-fit: cover;
+      border-radius: 4px;
+      background: #0f172a;
+      border: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+    .file-name {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .jog-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 6px;
+    }
+    .toast {
+      position: fixed;
+      right: 16px;
+      bottom: 16px;
+      max-width: 380px;
+      padding: 10px 14px;
+      border-radius: 10px;
+      background: #0f172a;
+      border: 1px solid var(--border);
+      color: var(--text);
+      font-size: 0.86rem;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s ease;
+      z-index: 50;
+    }
+    .toast.show { opacity: 1; }
+    .toast.err { border-color: var(--danger); }
+    .toast.ok { border-color: var(--ok); }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>
+      <span>Flashforge Adventurer 4</span>
+      <span class="badge"><span id="conn-dot" class="dot"></span><span id="conn-text">接続確認中...</span></span>
+    </h1>
+    <div class="header-actions">
+      <button type="button" id="btn-led" onclick="toggleLed()">LED: --</button>
+      <button type="button" onclick="refreshAll()">再読込</button>
+      <button type="button" onclick="toggleAuthBanner()">API Key</button>
+    </div>
+  </header>
+
+  <div id="auth-banner" class="auth-banner">
+    <span>API Key が設定されている場合は入力してください:</span>
+    <input type="password" id="api-key-input" placeholder="API Key" autocomplete="off">
+    <button type="button" class="primary" onclick="saveApiKey()">保存</button>
+    <button type="button" onclick="clearApiKey()">クリア</button>
+  </div>
+
+  <main>
+    <!-- Camera Card -->
+    <section class="card">
+      <h2>
+        <span>ライブカメラ</span>
+        <div class="row">
+          <button type="button" onclick="reloadStream()">再接続</button>
+          <button type="button" onclick="openSnapshot(false)">静止画</button>
+          <button type="button" onclick="openSnapshot(true)">LED点灯静止画</button>
+        </div>
+      </h2>
+      <div class="cam-box">
+        <img id="cam-stream" alt="Camera Stream">
+        <span id="cam-placeholder" class="cam-placeholder">カメラストリーム接続中...</span>
+      </div>
+    </section>
+
+    <!-- Status & Controls Card -->
+    <section class="card">
+      <h2>
+        <span>ステータス・造形制御</span>
+        <span id="printer-model" class="sub-info"></span>
+      </h2>
+
+      <div class="metrics">
+        <div class="metric">
+          <div class="metric-label">ノズル温度</div>
+          <div class="metric-val">
+            <span id="nozzle-actual">--</span>°C
+            <span class="metric-target">/ <span id="nozzle-target">--</span>°C</span>
+          </div>
+        </div>
+        <div class="metric">
+          <div class="metric-label">ベッド温度</div>
+          <div class="metric-val">
+            <span id="bed-actual">--</span>°C
+            <span class="metric-target">/ <span id="bed-target">--</span>°C</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="progress-wrap">
+        <div class="progress-header">
+          <span id="machine-status">状態: --</span>
+          <span class="progress-stats">
+            <span id="progress-layer" style="color: var(--muted);"></span>
+            <span id="progress-bytes" style="color: var(--muted);"></span>
+            <strong id="progress-percent">0.0%</strong>
+          </span>
+        </div>
+        <div class="progress-bar-bg">
+          <div id="progress-fill" class="progress-bar-fill"></div>
+        </div>
+        <div class="sub-info" id="current-file">ファイル: なし</div>
+        <div class="sub-info" id="position-info">座標: X -- / Y -- / Z -- mm</div>
+      </div>
+
+      <div class="row">
+        <button type="button" class="warn" onclick="sendControl('pause', null, '一時停止を送信しました')">一時停止</button>
+        <button type="button" class="primary" onclick="sendControl('resume', null, '再開を送信しました')">再開</button>
+        <button type="button" class="danger" onclick="confirmControl('cancel', '現在の造形を中止しますか？', '印刷中止を送信しました')">印刷中止</button>
+        <button type="button" onclick="sendControl('fan_on', null, 'ファン ON')">ファン ON</button>
+        <button type="button" onclick="sendControl('fan_off', null, 'ファン OFF')">ファン OFF</button>
+        <button type="button" class="danger" onclick="confirmControl('emergency_stop', '非常停止（M112）を実行しますか？', '非常停止を送信しました')">非常停止</button>
+      </div>
+
+      <div class="row">
+        <label for="input-nozzle" class="sub-info">ノズル:</label>
+        <input type="number" id="input-nozzle" min="0" max="265" value="210">
+        <button type="button" onclick="setTemp('nozzle_temp', 'input-nozzle')">設定</button>
+        <button type="button" onclick="sendControl('nozzle_temp', { temperature: 0 }, 'ノズル加熱 OFF')">OFF</button>
+      </div>
+
+      <div class="row">
+        <label for="input-bed" class="sub-info">ベッド:</label>
+        <input type="number" id="input-bed" min="0" max="110" value="60">
+        <button type="button" onclick="setTemp('bed_temp', 'input-bed')">設定</button>
+        <button type="button" onclick="sendControl('bed_temp', { temperature: 0 }, 'ベッド加熱 OFF')">OFF</button>
+      </div>
+
+      <div class="row">
+        <label for="input-speed" class="sub-info">印刷速度 (%):</label>
+        <input type="number" id="input-speed" min="10" max="200" value="100">
+        <button type="button" onclick="setSpeed()">適用</button>
+      </div>
+    </section>
+
+    <!-- Upload & Axis Card -->
+    <section class="card">
+      <h2><span>ファイル送信（.gcode / .gx）</span></h2>
+      <div id="upload-drop" class="upload-drop">
+        ここに .gcode / .gx ファイルをドロップ、またはクリックして選択
+        <input type="file" id="upload-input" accept=".gcode,.gx,.g" style="display: none;">
+      </div>
+      <div class="row" style="justify-content: space-between;">
+        <label class="row" style="font-size: 0.86rem; cursor: pointer;">
+          <input type="checkbox" id="upload-autostart" checked>
+          送信後に自動造形開始
+        </label>
+        <button type="button" id="btn-upload" class="primary" onclick="uploadSelectedFile()" disabled>送信</button>
+      </div>
+      <div id="upload-status" class="sub-info"></div>
+
+      <h2 style="margin-top: 8px;">
+        <span>軸移動（待機中のみ）</span>
+        <div class="row">
+          <label for="jog-step" class="sub-info">移動量:</label>
+          <select id="jog-step">
+            <option value="1">1 mm</option>
+            <option value="10" selected>10 mm</option>
+            <option value="50">50 mm</option>
+          </select>
+        </div>
+      </h2>
+      <div class="jog-grid">
+        <button type="button" class="jog-btn" onclick="jogAxis('X', -1)">X -</button>
+        <button type="button" class="jog-btn" onclick="jogAxis('Y', 1)">Y +</button>
+        <button type="button" class="jog-btn" onclick="jogAxis('X', 1)">X +</button>
+        <button type="button" class="jog-btn" onclick="sendControl('home', {}, 'ホーム復帰しました')">Home</button>
+        <button type="button" class="jog-btn" onclick="jogAxis('Y', -1)">Y -</button>
+        <button type="button" class="jog-btn" onclick="jogAxis('Z', 1)">Z +</button>
+        <button type="button" class="jog-btn" onclick="sendControl('steppers_enable', null, 'モーター有効化')">Motor ON</button>
+        <button type="button" class="jog-btn" onclick="sendControl('steppers_disable', null, 'モーター解放')">Motor OFF</button>
+        <button type="button" class="jog-btn" onclick="jogAxis('Z', -1)">Z -</button>
+      </div>
+    </section>
+
+    <!-- Internal Storage Files Card -->
+    <section class="card">
+      <h2>
+        <span>本体ストレージファイル</span>
+        <button type="button" onclick="loadFiles()">一覧更新</button>
+      </h2>
+      <div id="file-list" class="file-list">
+        <div class="sub-info">読み込み中...</div>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    const STORAGE_KEY = "adv4_bridge_api_key";
+    let currentLed = null;
+    let currentPrinting = false;
+    let selectedFile = null;
+    let toastTimer = null;
+
+    function getApiKey() {
+      return localStorage.getItem(STORAGE_KEY) || "";
+    }
+
+    function apiHeaders(extra = {}) {
+      const headers = { ...extra };
+      const key = getApiKey();
+      if (key) headers["X-Api-Key"] = key;
+      return headers;
+    }
+
+    function withApiKeyQuery(url) {
+      const key = getApiKey();
+      if (!key) return url;
+      const sep = url.includes("?") ? "&" : "?";
+      return `${url}${sep}api_key=${encodeURIComponent(key)}`;
+    }
+
+    function showToast(msg, kind = "") {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.className = `toast show ${kind}`;
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => { el.className = "toast"; }, 3500);
+    }
+
+    function toggleAuthBanner(forceShow = null) {
+      const el = document.getElementById("auth-banner");
+      const show = forceShow === null ? !el.classList.contains("visible") : forceShow;
+      el.classList.toggle("visible", show);
+      if (show) document.getElementById("api-key-input").value = getApiKey();
+    }
+
+    function saveApiKey() {
+      const val = document.getElementById("api-key-input").value.trim();
+      if (val) localStorage.setItem(STORAGE_KEY, val);
+      else localStorage.removeItem(STORAGE_KEY);
+      toggleAuthBanner(false);
+      refreshAll();
+      showToast("API Key を保存しました", "ok");
+    }
+
+    function clearApiKey() {
+      localStorage.removeItem(STORAGE_KEY);
+      document.getElementById("api-key-input").value = "";
+      refreshAll();
+      showToast("API Key をクリアしました");
+    }
+
+    function fmtTemp(v) {
+      return v === null || v === undefined ? "--" : Number(v).toFixed(1);
+    }
+
+    function formatBytes(b) {
+      if (b >= 1048576) return `${(b / 1048576).toFixed(2)} MB`;
+      if (b >= 1024) return `${(b / 1024).toFixed(1)} KB`;
+      return `${b} B`;
+    }
+
+    async function apiFetch(path, options = {}) {
+      const resp = await fetch(path, {
+        ...options,
+        headers: apiHeaders(options.headers || {}),
+      });
+      if (resp.status === 401) {
+        toggleAuthBanner(true);
+        throw new Error("API Key が必要です（401）");
+      }
+      const text = await resp.text();
+      let data = null;
+      try { data = text ? JSON.parse(text) : null; } catch (_) {}
+      if (!resp.ok) {
+        throw new Error((data && data.detail) || `HTTP ${resp.status}`);
+      }
+      return data;
+    }
+
+    function reloadStream() {
+      const img = document.getElementById("cam-stream");
+      const ph = document.getElementById("cam-placeholder");
+      ph.style.display = "block";
+      ph.textContent = "カメラストリーム接続中...";
+      img.onload = () => { ph.style.display = "none"; };
+      img.onerror = () => {
+        ph.style.display = "block";
+        ph.textContent = "カメラに接続できません";
+      };
+      img.src = withApiKeyQuery(`./api/v1/stream?_t=${Date.now()}`);
+    }
+
+    function openSnapshot(withLed) {
+      const url = withApiKeyQuery(`./api/v1/snapshot?with_led=${withLed ? "true" : "false"}&_t=${Date.now()}`);
+      window.open(url, "_blank", "noopener");
+    }
+
+    async function fetchStatus() {
+      const dot = document.getElementById("conn-dot");
+      const text = document.getElementById("conn-text");
+      try {
+        const data = await apiFetch("./api/v1/status");
+        const connected = Boolean(data.connected !== false);
+        dot.className = `dot ${connected ? "ok" : "err"}`;
+        text.textContent = connected ? "接続済み" : "未接続";
+
+        const nozzle = (data.temperatures && data.temperatures.nozzle) || {};
+        const bed = (data.temperatures && data.temperatures.bed) || {};
+        document.getElementById("nozzle-actual").textContent = fmtTemp(nozzle.actual);
+        document.getElementById("nozzle-target").textContent = fmtTemp(nozzle.target);
+        document.getElementById("bed-actual").textContent = fmtTemp(bed.actual);
+        document.getElementById("bed-target").textContent = fmtTemp(bed.target);
+
+        const prog = data.progress || {};
+        const pct = Number(prog.percent || 0);
+        const layerCur = Number(prog.layer_current ?? 0);
+        const layerTot = Number(prog.layer_total ?? 0);
+        const bPrinted = Number(prog.bytes_printed || 0);
+        const bTotal = Number(prog.bytes_total || 0);
+
+        document.getElementById("progress-layer").textContent =
+          layerTot > 0 ? `Layer ${layerCur}/${layerTot}` : "";
+        document.getElementById("progress-bytes").textContent =
+          bTotal > 0 ? `${formatBytes(bPrinted)} / ${formatBytes(bTotal)}` : "";
+        document.getElementById("progress-percent").textContent = `${pct.toFixed(1)}%`;
+        document.getElementById("progress-fill").style.width = `${Math.max(0, Math.min(100, pct))}%`;
+
+        const statusStr = data.machine_status || "UNKNOWN";
+        document.getElementById("machine-status").textContent = `状態: ${statusStr}`;
+        document.getElementById("current-file").textContent =
+          `ファイル: ${data.current_file || "なし"}`;
+
+        const pos = data.position;
+        if (pos && pos.x !== undefined) {
+          const fx = pos.x === null ? "--" : Number(pos.x).toFixed(2);
+          const fy = pos.y === null ? "--" : Number(pos.y).toFixed(2);
+          const fz = pos.z === null ? "--" : Number(pos.z).toFixed(2);
+          document.getElementById("position-info").textContent = `座標: X ${fx} / Y ${fy} / Z ${fz} mm`;
+        } else {
+          document.getElementById("position-info").textContent = "座標: X -- / Y -- / Z -- mm";
+        }
+
+        currentLed = data.led;
+        document.getElementById("btn-led").textContent =
+          currentLed === null || currentLed === undefined ? "LED: 切替" : `LED: ${currentLed ? "ON" : "OFF"}`;
+
+        currentPrinting = Boolean(prog.is_printing) || statusStr.includes("BUILDING");
+        for (const btn of document.querySelectorAll(".jog-btn")) {
+          btn.disabled = currentPrinting;
+        }
+      } catch (err) {
+        dot.className = "dot err";
+        text.textContent = err.message.includes("401") ? "認証が必要" : "未接続";
+      }
+    }
+
+    async function fetchInfo() {
+      try {
+        const data = await apiFetch("./api/v1/info");
+        const raw = (data && data.info) || "";
+        const m = raw.match(/Machine Type:\s*(.+)/i);
+        if (m) document.getElementById("printer-model").textContent = m[1].trim();
+      } catch (_) {}
+    }
+
+    async function sendControl(action, payload, okMsg) {
+      try {
+        const opts = { method: "POST" };
+        if (payload !== null && payload !== undefined) {
+          opts.headers = { "Content-Type": "application/json" };
+          opts.body = JSON.stringify(payload);
+        }
+        await apiFetch(`./api/v1/control/${encodeURIComponent(action)}`, opts);
+        showToast(okMsg || `${action} を送信しました`, "ok");
+        setTimeout(fetchStatus, 400);
+      } catch (err) {
+        showToast(`失敗: ${err.message}`, "err");
+      }
+    }
+
+    function confirmControl(action, question, okMsg) {
+      if (!window.confirm(question)) return;
+      sendControl(action, null, okMsg);
+    }
+
+    function toggleLed() {
+      const nextAction = currentLed ? "led_off" : "led_on";
+      sendControl(nextAction, null, currentLed ? "LED を消灯しました" : "LED を点灯しました");
+    }
+
+    function setTemp(action, inputId) {
+      const val = Number(document.getElementById(inputId).value);
+      if (!Number.isFinite(val)) return;
+      sendControl(action, { temperature: Math.round(val) }, `目標温度を ${Math.round(val)}°C に設定しました`);
+    }
+
+    function setSpeed() {
+      const val = Number(document.getElementById("input-speed").value);
+      if (!Number.isFinite(val)) return;
+      sendControl("print_speed", { percent: Math.round(val) }, `印刷速度を ${Math.round(val)}% に設定しました`);
+    }
+
+    function jogAxis(axis, dir) {
+      const step = Number(document.getElementById("jog-step").value) || 10;
+      const delta = step * dir;
+      const feedrate = axis === "Z" ? 600 : 3000;
+      sendControl("move", { axis, delta, feedrate }, `${axis}軸を ${delta > 0 ? "+" : ""}${delta}mm 移動しました`);
+    }
+
+    async function loadFiles() {
+      const listEl = document.getElementById("file-list");
+      listEl.innerHTML = '<div class="sub-info">読み込み中...</div>';
+      try {
+        const data = await apiFetch("./api/v1/files");
+        const files = (data && data.files) || [];
+        if (files.length === 0) {
+          listEl.innerHTML = '<div class="sub-info">ファイルがありません</div>';
+          return;
+        }
+        listEl.innerHTML = "";
+        for (const f of files) {
+          const item = document.createElement("div");
+          item.className = "file-item";
+
+          const left = document.createElement("div");
+          left.className = "file-item-left";
+
+          const img = document.createElement("img");
+          img.className = "file-thumb";
+          img.loading = "lazy";
+          img.alt = "";
+          img.src = withApiKeyQuery(`./api/v1/files/thumbnail?path=${encodeURIComponent(f.path)}`);
+          img.onerror = () => { img.style.visibility = "hidden"; };
+
+          const name = document.createElement("span");
+          name.className = "file-name";
+          name.textContent = f.name || f.path;
+          name.title = f.path;
+
+          left.append(img, name);
+
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "primary";
+          btn.textContent = "造形";
+          btn.onclick = () => startExistingFile(f.path, f.name || f.path);
+
+          item.append(left, btn);
+          listEl.appendChild(item);
+        }
+      } catch (err) {
+        listEl.innerHTML = `<div class="sub-info">取得失敗: ${err.message}</div>`;
+      }
+    }
+
+    async function startExistingFile(path, displayName) {
+      if (!window.confirm(`「${displayName}」の造形を開始しますか？`)) return;
+      try {
+        await apiFetch("./api/v1/files/start", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ path }),
+        });
+        showToast(`「${displayName}」の造形を開始しました`, "ok");
+        setTimeout(fetchStatus, 500);
+      } catch (err) {
+        showToast(`造形開始に失敗: ${err.message}`, "err");
+      }
+    }
+
+    function setupUpload() {
+      const drop = document.getElementById("upload-drop");
+      const input = document.getElementById("upload-input");
+      const btn = document.getElementById("btn-upload");
+      const statusEl = document.getElementById("upload-status");
+
+      const pick = (file) => {
+        selectedFile = file || null;
+        btn.disabled = !selectedFile;
+        statusEl.textContent = selectedFile
+          ? `選択中: ${selectedFile.name} (${formatBytes(selectedFile.size)})`
+          : "";
+      };
+
+      drop.addEventListener("click", () => input.click());
+      input.addEventListener("change", () => pick(input.files[0]));
+      drop.addEventListener("dragover", (e) => {
+        e.preventDefault();
+        drop.classList.add("dragover");
+      });
+      drop.addEventListener("dragleave", () => drop.classList.remove("dragover"));
+      drop.addEventListener("drop", (e) => {
+        e.preventDefault();
+        drop.classList.remove("dragover");
+        if (e.dataTransfer.files && e.dataTransfer.files[0]) {
+          pick(e.dataTransfer.files[0]);
+        }
+      });
+    }
+
+    async function uploadSelectedFile() {
+      if (!selectedFile) return;
+      const btn = document.getElementById("btn-upload");
+      const statusEl = document.getElementById("upload-status");
+      const autoStart = document.getElementById("upload-autostart").checked;
+      btn.disabled = true;
+      statusEl.textContent = `送信中: ${selectedFile.name} ...`;
+      try {
+        const fd = new FormData();
+        fd.append("file", selectedFile);
+        fd.append("auto_start", autoStart ? "true" : "false");
+        const res = await apiFetch("./api/v1/print", { method: "POST", body: fd });
+        statusEl.textContent = `送信完了: ${res.filename} (${formatBytes(res.bytes_transferred || 0)})`;
+        showToast(autoStart ? "送信して造形を開始しました" : "ファイルを送信しました", "ok");
+        selectedFile = null;
+        document.getElementById("upload-input").value = "";
+        setTimeout(() => { fetchStatus(); loadFiles(); }, 800);
+      } catch (err) {
+        statusEl.textContent = `送信失敗: ${err.message}`;
+        showToast(`送信失敗: ${err.message}`, "err");
+        btn.disabled = false;
+      }
+    }
+
+    function refreshAll() {
+      fetchStatus();
+      fetchInfo();
+      loadFiles();
+      reloadStream();
+    }
+
+    setupUpload();
+    refreshAll();
+    setInterval(fetchStatus, 3000);
+  </script>
+</body>
+</html>

@@ -1,6 +1,6 @@
 name: "Flashforge Adventurer 4 Bridge"
 description: "Hybrid TCP 8899 Proxy, REST API, OctoPrint-compatible Upload API, and Camera Gateway for Flashforge Adventurer 4"
-version: "0.2.1"
+version: "0.3.0"
 slug: "adventurer4_bridge"
 init: false
 arch:
@@ -8,6 +8,10 @@ arch:
   - amd64
 startup: services
 boot: auto
+ingress: true
+ingress_port: 8000
+panel_title: "Adventurer 4"
+panel_icon: "mdi:printer-3d"
 ports:
   8899/tcp: 8899
   8000/tcp: 8000
