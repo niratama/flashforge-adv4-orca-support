@@ -10,7 +10,8 @@ Home Assistant OS（HAOS）上で常駐し、Flashforge Adventurer 4 実機へ�
 - **HTTP `:8080` カメラプロキシ（`enable_camera_proxy: true` 時）**: `mjpg-streamer` 互換のカメラ中継エンドポイント。`joseffallman/hass_flashforge` など `:8080` 固定のクライアントから単一ストリームをそのまま共有可能（認証不要）
   - `GET /?action=stream`（および `/`・`/stream`）: MJPEG ストリーム
   - `GET /?action=snapshot`（および `/snapshot`）: 最新フレームの JPEG スナップショット
-- **HTTP `:8000` REST API（`/api/v1/*`）**: OrcaSlicer プラグイン・`adv4_cli.py`・Generic Camera 向け
+- **HTTP `:8000` Web UI & REST API（`/`・`/api/v1/*`）**: ブラウザ／HA Ingress ダッシュボード、OrcaSlicer プラグイン、`adv4_cli.py`、Generic Camera 向け
+  - `GET /`: ダッシュボード Web UI（ライブカメラ・温度・進捗・レイヤー表示・造形制御・ファイル送信・軸移動・本体ファイル一覧。HA の **Open Web UI** / サイドバー表示（Ingress）にも対応）
   - `GET /api/v1/status` / `GET /api/v1/info`
   - `GET /api/v1/snapshot?with_led=false|true` / `GET /api/v1/stream`
   - `POST /api/v1/print`（`.gcode` の自動 `.gx` ラップ + 実機検証済み `raw` 転送 + 造形開始）
@@ -38,7 +39,7 @@ Home Assistant OS（HAOS）上で常駐し、Flashforge Adventurer 4 実機へ�
    enable_camera_proxy: true # false にすると :8080 カメラプロキシを無効化
    debug_logging: false # true にすると GET /api/v1/status 200 を含む全アクセスログと DEBUG ログを出力
    ```
-6. **Start on boot** と **Watchdog** を有効化して起動します。
+6. **Start on boot**・**Watchdog**・**Show in sidebar（サイドバーに表示）** を有効化して起動します（**Show in sidebar** を ON にすると、HA の左サイドバーに **Adventurer 4** が追加され、クリックひとつで Web UI を開けます）。
 
 ## 更新手順（バージョンアップ時）
 

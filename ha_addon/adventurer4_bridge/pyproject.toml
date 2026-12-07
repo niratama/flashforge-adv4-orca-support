@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "adventurer4-bridge"
-version = "0.2.0"
+version = "0.3.4"
 description = "Hybrid TCP 8899 Proxy, REST API, and Camera Gateway for Flashforge Adventurer 4 on HAOS"
 requires-python = ">=3.10"
 dependencies = [
@@ -23,6 +23,9 @@ dev = [
 
 [tool.setuptools.packages.find]
 include = ["proxy*"]
+
+[tool.setuptools.package-data]
+proxy = ["web/*.html"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

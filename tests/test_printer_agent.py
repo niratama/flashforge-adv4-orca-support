@@ -574,6 +574,22 @@ class TestPrinterAgent(unittest.TestCase):
             self.assertTrue(msg_evt.wait(timeout=2.0))
             self.assertEqual(agent.disconnect_printer(), BAMBU_NETWORK_SUCCESS)
 
+    def test_build_push_status_payload_includes_layer_numbers(self) -> None:
+        payload = build_push_status_payload(
+            {
+                "connected": True,
+                "machine_status": "BUILDING_FROM_SD",
+                "progress": {
+                    "is_printing": True,
+                    "percent": 40.0,
+                    "layer_current": 20,
+                    "layer_total": 50,
+                },
+            }
+        )
+        self.assertEqual(payload["print"]["layer_num"], 20)
+        self.assertEqual(payload["print"]["total_layer_num"], 50)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -60,6 +60,66 @@ class TestHAProxyCoreAndTcp(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.mock.uploaded_files["0:/user/demo.gx"].startswith(b"xgcode 1.0"))
         self.assertIn("0:/user/demo.gx", self.mock.started_files)
 
+    async def test_wrap_gcode_injects_flashforge_layer_comments(self) -> None:
+        from proxy.core.protocol import wrap_gcode_as_gx
+        import struct
+
+        orca_gcode = (
+            b"; total layer number: 2\n"
+            b"; layer_height = 0.2\n"
+            b"; filament_type = PETG\n"
+            b";LAYER_CHANGE\n;Z:0.2\n;HEIGHT:0.2\nG1 X1 Y1 E1\n"
+            b";LAYER_CHANGE\n;Z:0.4\n;HEIGHT:0.2\nG1 X2 Y2 E2\n"
+        )
+        gx = wrap_gcode_as_gx(orca_gcode)
+        self.assertEqual(struct.unpack_from("<H", gx, 0x38)[0], 0xFF07)
+        body = gx[struct.unpack_from("<I", gx, 0x14)[0] :]
+        self.assertTrue(body.startswith(b";layer_total_count: 2\n;layer_count: 2\n"))
+        self.assertEqual(body.count(b";layer:0.20\n"), 2)
+
+        # Idempotent when FlashForge layer comments already exist.
+        gx2 = wrap_gcode_as_gx(body)
+        body2 = gx2[struct.unpack_from("<I", gx2, 0x14)[0] :]
+        self.assertEqual(body2, body)
+
+    async def test_web_ui_asset_exists_and_uses_ingress_safe_relative_paths(self) -> None:
+        index_html = (ADDON_ROOT / "proxy" / "web" / "index.html").read_text(encoding="utf-8")
+        self.assertIn("./api/v1/status", index_html)
+        self.assertIn("./api/v1/stream", index_html)
+        self.assertIn("./api/v1/print", index_html)
+        self.assertIn("progress-layer", index_html)
+        self.assertNotIn('"/api/v1/', index_html)
+        self.assertNotIn("api_key=", index_html)
+
+    async def test_offline_printer_fails_fast_without_retrying_initial_connect(self) -> None:
+        offline_cfg = Settings(
+            printer_ip="127.0.0.1",
+            printer_tcp_port=1,
+            status_cache_ttl=2.5,
+        )
+        offline_session = PrinterSession(cfg=offline_cfg)
+        attempts = 0
+        orig_open = asyncio.open_connection
+
+        async def _counting_open(*args, **kwargs):
+            nonlocal attempts
+            attempts += 1
+            return await orig_open(*args, **kwargs)
+
+        asyncio.open_connection = _counting_open  # type: ignore[assignment]
+        try:
+            with self.assertRaises(OSError):
+                await offline_session.get_unified_status()
+            self.assertEqual(attempts, 1)
+
+            # Second call within cooldown fails fast without another TCP connect attempt.
+            with self.assertRaises(ConnectionError):
+                await offline_session.get_unified_status()
+            self.assertEqual(attempts, 1)
+        finally:
+            asyncio.open_connection = orig_open  # type: ignore[assignment]
+            await offline_session.close()
+
     async def test_snapshot_with_led_does_not_deadlock_and_restores_led(self) -> None:
         self.assertFalse(self.mock.led_on)
         frame = await asyncio.wait_for(

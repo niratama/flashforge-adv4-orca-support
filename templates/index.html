@@ -742,6 +742,7 @@
           <div class="progress-header">
             <span id="machine-status">状態: --</span>
             <span>
+              <span id="progress-layer" style="color: var(--muted); margin-right: 6px;"></span>
               <span id="progress-bytes" style="color: var(--muted); margin-right: 6px;"></span>
               <span id="progress-percent">0%</span>
             </span>
@@ -1344,8 +1345,12 @@
 
         const progress = data.progress || {};
         const pct = Number(progress.percent || 0).toFixed(1);
+        const layerCurrent = Number(progress.layer_current ?? 0);
+        const layerTotal = Number(progress.layer_total ?? 0);
         const bytesPrinted = Number(progress.bytes_printed || 0);
         const bytesTotal = Number(progress.bytes_total || 0);
+        document.getElementById("progress-layer").textContent =
+          layerTotal > 0 ? `Layer ${layerCurrent}/${layerTotal}` : "";
         document.getElementById("progress-bytes").textContent =
           bytesTotal > 0 ? `${formatBytes(bytesPrinted)} / ${formatBytes(bytesTotal)}` : "";
         document.getElementById("progress-percent").textContent = `${pct}%`;

@@ -160,6 +160,8 @@ def build_disconnected_status(
             "bytes_printed": 0,
             "bytes_total": 0,
             "percent": 0.0,
+            "layer_current": None,
+            "layer_total": None,
         },
         "print_awaiting_confirmation": False,
         "position": None,

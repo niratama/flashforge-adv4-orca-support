@@ -60,14 +60,100 @@ _WALL_LOOPS_RE = re.compile(
     r"^\s*;\s*wall_loops\s*=\s*(\d+)",
     re.IGNORECASE | re.MULTILINE,
 )
+_FILAMENT_TYPE_RE = re.compile(
+    r"^\s*;\s*(?:filament_type|right_extruder_material)\s*[=:]\s*(.+?)\s*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+_FLASHFORGE_MATERIAL_IDS: dict[str, int] = {
+    "ABS": 0x00,
+    "PLA": 0x01,
+    "PC": 0x05,
+    "PETG": 0x07,
+    "ASA": 0x09,
+    "PETG-CF": 0x0E,
+    "PETG-CF10": 0x0E,
+    "PLA-CF": 0x0F,
+    "PLA-CF10": 0x0F,
+    "HS PLA": 0x16,
+    "HS-PLA": 0x16,
+    "PLA-HS": 0x16,
+}
 _THUMBNAIL_BLOCK_RE = re.compile(
     r";\s*thumbnail\s+begin\s+(\d+)x(\d+)\s+\d+\s*\r?\n(.*?);\s*thumbnail\s+end",
     re.IGNORECASE | re.DOTALL,
 )
+_FF_LAYER_LINE_RE = re.compile(rb"^;layer:\s*[0-9]+(?:\.[0-9]+)?\s*$", re.MULTILINE)
+_FF_LAYER_COUNT_RE = re.compile(rb"^;layer_count:\s*\d+\s*$", re.MULTILINE)
+_FF_LAYER_TOTAL_RE = re.compile(rb"^;layer_total_count:\s*\d+\s*$", re.MULTILINE)
+_ORCA_TOTAL_LAYERS_RE = re.compile(
+    rb"^;\s*(?:total layer number|LAYER_COUNT)\s*:\s*(\d+)\s*$",
+    re.MULTILINE | re.IGNORECASE,
+)
+_ORCA_HEIGHT_LINE_RE = re.compile(rb"^;HEIGHT:\s*([0-9]+(?:\.[0-9]+)?)\s*$")
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 _BMP_BG_BYTE = 0x20
 _THUMB_WIDTH = 80
 _THUMB_HEIGHT = 60
+
+
+def inject_flashforge_layer_comments(
+    gcode_bytes: bytes,
+    default_layer_height_mm: float = 0.2,
+) -> bytes:
+    """Inject FlashPrint-style layer comments so Adventurer 4 reports ``Layer: X/Y`` in ``~M27``.
+
+    FlashPrint (ffslicer) emits ``;layer_total_count: N``, ``;layer_count: N`` near the top
+    and ``;layer:<height>`` at each layer transition. OrcaSlicer emits ``; total layer number: N``
+    and ``;LAYER_CHANGE`` / ``;HEIGHT:<height>``. This helper fills in only the missing
+    FlashForge comments without duplicating existing ones.
+    """
+    has_layer_markers = bool(_FF_LAYER_LINE_RE.search(gcode_bytes))
+    has_layer_count = bool(_FF_LAYER_COUNT_RE.search(gcode_bytes))
+    has_layer_total = bool(_FF_LAYER_TOTAL_RE.search(gcode_bytes))
+    if has_layer_markers and has_layer_count and has_layer_total:
+        return gcode_bytes
+
+    newline = b"\r\n" if b"\r\n" in gcode_bytes[:4096] else b"\n"
+    default_h = f"{default_layer_height_mm:.2f}".encode("ascii") if default_layer_height_mm > 0 else b"0.20"
+
+    detected_layers = 0
+    if not has_layer_markers:
+        if b";LAYER_CHANGE" in gcode_bytes:
+            lines = gcode_bytes.splitlines(keepends=True)
+            out_lines: list[bytes] = []
+            total_lines = len(lines)
+            for idx, line in enumerate(lines):
+                out_lines.append(line)
+                if line.strip() == b";LAYER_CHANGE":
+                    h_bytes = default_h
+                    for lookahead in range(idx + 1, min(idx + 4, total_lines)):
+                        m = _ORCA_HEIGHT_LINE_RE.match(lines[lookahead].strip())
+                        if m:
+                            h_bytes = f"{float(m.group(1).decode('ascii')):.2f}".encode("ascii")
+                            break
+                    out_lines.append(b";layer:" + h_bytes + newline)
+                    detected_layers += 1
+            if detected_layers > 0:
+                gcode_bytes = b"".join(out_lines)
+    else:
+        detected_layers = len(_FF_LAYER_LINE_RE.findall(gcode_bytes))
+
+    total_layers = detected_layers
+    if total_layers <= 0:
+        m_total = _ORCA_TOTAL_LAYERS_RE.search(gcode_bytes)
+        if m_total:
+            total_layers = int(m_total.group(1))
+
+    prefix_lines: list[bytes] = []
+    if total_layers > 0:
+        if not has_layer_total:
+            prefix_lines.append(f";layer_total_count: {total_layers}".encode("ascii") + newline)
+        if not has_layer_count:
+            prefix_lines.append(f";layer_count: {total_layers}".encode("ascii") + newline)
+
+    if prefix_lines:
+        gcode_bytes = b"".join(prefix_lines) + gcode_bytes
+    return gcode_bytes
 
 
 def _clamp_int(value: int, upper: int) -> int:
@@ -179,7 +265,7 @@ class XgcodeHeader:
     hotbed_temp: int = 0
     extruder_0_temp: int = 0
     extruder_1_temp: int = 0
-    reserved1: int = 0
+    reserved1: int = 0xFFFF
 
     def to_bytes(self, bmp_offset: int, gcode_offset: int) -> bytes:
         """Serialize the 58-byte xgcode 1.0 binary header."""
@@ -479,6 +565,33 @@ def _extract_thumbnail_bmp_pixels_from_text(text: str) -> bytes:
     return default_pixels
 
 
+def _parse_material_flags(text: str) -> int:
+    """Map filament type comment to xgcode 0x38..0x39 (right_material_id | 0xFF00).
+
+    Returns 0xFFFF (unknown/unused right + unused left) when missing or unrecognized
+    so single-nozzle machines keep left_material_id=0xFF and unknown materials are
+    not mislabeled as ABS (0x00).
+    """
+    m = _FILAMENT_TYPE_RE.search(text)
+    if not m:
+        return 0xFFFF
+    raw = m.group(1).split(";")[0].split(",")[0].strip().strip('"').strip("'").upper()
+    if not raw:
+        return 0xFFFF
+    if raw in _FLASHFORGE_MATERIAL_IDS:
+        return 0xFF00 | _FLASHFORGE_MATERIAL_IDS[raw]
+    if "PLA-CF" in raw:
+        return 0xFF00 | 0x0F
+    if "PETG-CF" in raw:
+        return 0xFF00 | 0x0E
+    if "HS PLA" in raw or "HS-PLA" in raw:
+        return 0xFF00 | 0x16
+    for prefix in ("PETG", "PLA", "ABS", "ASA", "PC"):
+        if raw.startswith(prefix):
+            return 0xFF00 | _FLASHFORGE_MATERIAL_IDS[prefix]
+    return 0xFFFF
+
+
 def _extract_xgcode_header_from_text(text: str) -> XgcodeHeader:
     extruder_0_temp, hotbed_temp = _parse_temperatures(text)
     return XgcodeHeader(
@@ -490,6 +603,7 @@ def _extract_xgcode_header_from_text(text: str) -> XgcodeHeader:
         print_speed=_parse_print_speed_mms(text),
         hotbed_temp=hotbed_temp,
         extruder_0_temp=extruder_0_temp,
+        reserved1=_parse_material_flags(text),
     )
 
 
@@ -766,7 +880,11 @@ class FlashforgeClient:
 
     @staticmethod
     def parse_progress(raw: str) -> dict[str, Any]:
-        """Parse ~M27 response into byte counts and completion percentage."""
+        """Parse ~M27 response into byte counts, layer progress, and completion percentage."""
+        layer_match = re.search(r"Layer:\s*(\d+)\s*/\s*(\d+)", raw, re.IGNORECASE)
+        layer_current = int(layer_match.group(1)) if layer_match else None
+        layer_total = int(layer_match.group(2)) if layer_match else None
+
         match = re.search(r"SD printing byte\s+(\d+)\s*/\s*(\d+)", raw, re.IGNORECASE)
         if not match:
             return {
@@ -774,6 +892,8 @@ class FlashforgeClient:
                 "bytes_printed": 0,
                 "bytes_total": 0,
                 "percent": 0.0,
+                "layer_current": layer_current,
+                "layer_total": layer_total,
             }
 
         printed = int(match.group(1))
@@ -784,6 +904,8 @@ class FlashforgeClient:
             "bytes_printed": printed,
             "bytes_total": total,
             "percent": min(100.0, percent),
+            "layer_current": layer_current,
+            "layer_total": layer_total,
         }
 
     @staticmethod
@@ -1118,6 +1240,10 @@ class FlashforgeClient:
             header.hotbed_temp,
         )
         gx_header = header.to_bytes(bmp_offset=bmp_offset, gcode_offset=gcode_offset)
+        gcode_bytes = inject_flashforge_layer_comments(
+            gcode_bytes,
+            default_layer_height_mm=(header.layer_height / 1000.0 if header.layer_height > 0 else 0.2),
+        )
         return gx_header + bmp_bytes + gcode_bytes
 
     @classmethod

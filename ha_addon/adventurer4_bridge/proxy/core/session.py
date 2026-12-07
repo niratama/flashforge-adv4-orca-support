@@ -59,6 +59,8 @@ class PrinterSession:
 
         self._cached_status: dict[str, Any] = {}
         self._cache_timestamp: float = 0.0
+        self._last_connect_error: str | None = None
+        self._last_connect_error_ts: float = 0.0
 
     @property
     def cfg(self) -> Settings:
@@ -71,30 +73,45 @@ class PrinterSession:
     async def _connect_internal(self) -> None:
         if self._writer is not None and not self._writer.is_closing():
             return
+        now = time.monotonic()
+        cooldown = max(1.0, float(self._cfg.status_cache_ttl))
+        if (
+            self._last_connect_error is not None
+            and (now - self._last_connect_error_ts) < cooldown
+        ):
+            raise ConnectionError(self._last_connect_error)
         logger.info(
             "Connecting to Adventurer 4 (%s:%s)...",
             self._cfg.printer_ip,
             self._cfg.printer_tcp_port,
         )
-        self._reader, self._writer = await asyncio.wait_for(
-            asyncio.open_connection(self._cfg.printer_ip, self._cfg.printer_tcp_port),
-            timeout=5.0,
-        )
-        sock = self._writer.get_extra_info("socket")
-        if sock is not None:
-            try:
-                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            except OSError:
-                pass
+        try:
+            self._reader, self._writer = await asyncio.wait_for(
+                asyncio.open_connection(self._cfg.printer_ip, self._cfg.printer_tcp_port),
+                timeout=3.0,
+            )
+            sock = self._writer.get_extra_info("socket")
+            if sock is not None:
+                try:
+                    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                except OSError:
+                    pass
 
-        self._writer.write(b"~M601 S1\r\n")
-        await self._writer.drain()
-        resp = await asyncio.wait_for(self._reader.readuntil(b"ok\r\n"), timeout=5.0)
-        text = resp.decode("utf-8", errors="replace").strip()
-        logger.debug("M601 handshake response: %s", text)
-        if "control failed" in text.lower():
+            self._writer.write(b"~M601 S1\r\n")
+            await self._writer.drain()
+            resp = await asyncio.wait_for(self._reader.readuntil(b"ok\r\n"), timeout=5.0)
+            text = resp.decode("utf-8", errors="replace").strip()
+            logger.debug("M601 handshake response: %s", text)
+            if "control failed" in text.lower():
+                await self._force_close()
+                raise RuntimeError(f"Printer rejected control session: {text}")
+            self._last_connect_error = None
+            self._last_connect_error_ts = 0.0
+        except Exception as exc:
             await self._force_close()
-            raise RuntimeError(f"Printer rejected control session: {text}")
+            self._last_connect_error = str(exc) or exc.__class__.__name__
+            self._last_connect_error_ts = time.monotonic()
+            raise
 
     async def _force_close(self) -> None:
         writer = self._writer
@@ -147,6 +164,7 @@ class PrinterSession:
     async def _execute_raw_locked(self, cmd: str, timeout: float = 5.0) -> str:
         clean_cmd = cmd.strip() + "\r\n"
         for attempt in range(2):
+            was_connected = self._writer is not None and not self._writer.is_closing()
             try:
                 await self._connect_internal()
                 assert self._writer is not None and self._reader is not None
@@ -160,7 +178,7 @@ class PrinterSession:
             except Exception as exc:
                 logger.warning("TCP command error (attempt %d, cmd=%r): %s", attempt + 1, cmd, exc)
                 await self._force_close()
-                if attempt == 1:
+                if not was_connected or attempt == 1:
                     raise
         raise RuntimeError("Unreachable")
 

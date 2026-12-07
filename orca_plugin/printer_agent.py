@@ -199,6 +199,13 @@ def build_push_status_payload(
     if pct is not None:
         print_obj["mc_percent"] = max(0, min(100, int(round(float(pct)))))
 
+    layer_cur = progress.get("layer_current")
+    layer_tot = progress.get("layer_total")
+    if layer_cur is not None:
+        print_obj["layer_num"] = max(0, int(layer_cur))
+    if layer_tot is not None:
+        print_obj["total_layer_num"] = max(0, int(layer_tot))
+
     current_file = status.get("current_file")
     if current_file:
         print_obj["subtask_name"] = str(current_file)

@@ -58,7 +58,7 @@ FlashPrint（`450,932` バイトの `.gx` ファイル送信時）のキャプ�
    - 応答: `CMD M28 Received.\r\nWriting to file: /data/<filename>.gx\r\nok\r\n`
 2. **ファイル本体の送信（`raw` ストリーム / `.gx` コンテナ）**
    - `<file_size>` バイトの **生ファイルデータそのまま**（`xgcode 1.0\n\x00` ヘッダ 58 バイト + 80×60 24bit BMP `14,454` バイト + G-code 本体の `.gx` バイナリ）を送信する。
-   - 58 バイトの `xgcode 1.0` ヘッダ（リトルエンディアン）の `0x1C..0x39` にはメタデータ 12 フィールド（`print_time` [s], `filament_0_usage` [mm], `filament_1_usage` [mm], `multi_extruder_type`（ラフトあり `5` / なし `1`）, `layer_height` [µm], `reserved0`, `perimeter_shells`, `print_speed` [mm/s], `hotbed_temp` [°C], `extruder_0_temp` [°C], `extruder_1_temp` [°C], `reserved1`）が格納される。`flashforge_client.py` では OrcaSlicer の G-code から `print_time`・`filament_0_usage`・`multi_extruder_type`（`raft_layers`）・`layer_height`・`perimeter_shells`（`wall_loops`）・`print_speed`・`hotbed_temp`・`extruder_0_temp` および埋め込み PNG サムネイル（80×60 24bit BMP 変換）を自動設定する。
+   - 58 バイトの `xgcode 1.0` ヘッダ（リトルエンディアン）の `0x1C..0x39` にはメタデータ 12 フィールド（`print_time` [s], `filament_0_usage` [mm], `filament_1_usage` [mm], `multi_extruder_type`（ラフトあり `5` / なし `1`）, `layer_height` [µm], `reserved0`, `perimeter_shells`, `print_speed` [mm/s], `hotbed_temp` [°C], `extruder_0_temp` [°C], `extruder_1_temp` [°C], `right_material_id` / `left_material_id`）が格納される。`flashforge_client.py` および HA プロキシの `protocol.py` では OrcaSlicer の G-code から `print_time`・`filament_0_usage`・`multi_extruder_type`（`raft_layers`）・`layer_height`・`perimeter_shells`（`wall_loops`）・`print_speed`・`hotbed_temp`・`extruder_0_temp`・素材 ID（`filament_type`）・埋め込み PNG サムネイル（80×60 24bit BMP 変換）、および `~M27` レイヤー進捗用コメント（`;layer_total_count:` / `;layer_count:` / `;layer:<height>`）を自動設定する。
    - **パケットヘッダ（`0x5a5aa5a5`）や 4096 バイト単位の `0x00` パディングは付与しない**。
    - **送信中にプリンター側からチャンクごとの `ok` 応答は返らない**。
    - 4096 バイトチャンクあたり数ミリ秒のペーシングを入れ、最終チャンク送信後に `150ms` 程度の待機と `TCP_NODELAY` を併用して `~M29` がデータ末尾と同一 TCP セグメントに結合されないようにする（待機なし一括送信時は `~M29` がタイムアウトする）。
@@ -86,7 +86,7 @@ FlashPrint（`ffslicer 2.4.4`）の出力実ファイル、`maugier/rust-xgcode`
 ```text
 [0x0000 .. 0x003A]  58 bytes     xgcode 1.0 バイナリヘッダ（リトルエンディアン）
 [0x003A .. 0x38B0]  14,454 bytes 80×60 24bit 非圧縮 BMP サムネイル（54B ヘッダ + 14,400B BGR ピクセル）
-[0x38B0 .. gcode_offset2]        （ffslicer 2.4.4 のみ）追加の 64×64 PNG サムネイル
+[0x38B0 .. gcode_offset2]        （ffslicer 2.4.4 のみ）追加の 320×320 PNG サムネイル
 [gcode_offset2 .. EOF]           プレーンテキスト ASCII G-code 本体
 ```
 
@@ -109,14 +109,21 @@ FlashPrint（`ffslicer 2.4.4`）の出力実ファイル、`maugier/rust-xgcode`
 | `0x32` | `u16` LE | `hotbed_temp` | プラットフォーム目標温度（°C）— **実機画面に表示** |
 | `0x34` | `u16` LE | `extruder_0_temp` | 右/主ノズル目標温度（°C）— **実機画面に表示** |
 | `0x36` | `u16` LE | `extruder_1_temp` | 左/第2ノズル目標温度（°C、Adv4 では未使用。ffslicer 2.4.4 は既定値 `210` を出力） |
-| `0x38` | `u16` LE | `reserved1` | 予約（ffslicer 2.4.4 では `0xFF01` / `65281`、旧バージョンでは `0`） |
+| `0x38` | `u8` | `right_material_id` | 右/主エクストルーダのフィラメント素材 ID（ABS=`0x00`, PLA=`0x01`, PC=`0x05`, PETG=`0x07`, ASA=`0x09`, PETG-CF10=`0x0E`, PLA-CF10=`0x0F`, HS PLA=`0x16`） |
+| `0x39` | `u8` | `left_material_id` | 左/第2エクストルーダのフィラメント素材 ID（Adv4 などシングルノズル機では未使用のため `0xFF`） |
 
 ### 6.3 FlashPrint (`ffslicer 2.4.4`) 実ファイル比較で判明した挙動
 
-- **`0x14` と `0x18` の役割の違い**: 旧バージョンの FlashPrint（Slic3r #4869 当時）はどちらも `14512` を出力していたが、ffslicer 2.4.4 では `0x14`（`14512`）の直後に 64×64 PNG が埋め込まれ、`0x18` が実際の G-code 開始位置を指す。追加 PNG を省略して `0x14 == 0x18 == 14512` としても Adventurer 4 実機は問題なくプレビュー表示・造形できる。
+- **`0x14` と `0x18` の役割の違い**: 旧バージョンの FlashPrint（Slic3r #4869 当時）はどちらも `14512` を出力していたが、ffslicer 2.4.4 では `0x14`（`14512`）の直後に 320×320 PNG が埋め込まれ、`0x18` が実際の G-code 開始位置を指す。追加 PNG を省略して `0x14 == 0x18 == 14512` としても Adventurer 4 実機は問題なくプレビュー表示・造形できる。
 - **`0x28` (`multi_extruder_type`) とラフト・サポート有無**: 同一モデル・同一条件でオプションを切り替えた結果、ラフトなし・サポートなしで `1`（`0x0001`）、ラフトあり・サポートなしで `5`（`0x0005`）、ラフトあり・サポートありで `13`（`0x000D`）になることを確認（`bit 0` = `0x01` 主/右エクストルーダ有効、`bit 2` = `0x04` ラフト有効、`bit 3` = `0x08` サポート有効）。
 - **`0x2E` (`perimeter_shells`)**: シェル数設定（2 → 3）に連動してそのまま格納される。
+- **`0x38..0x39`（素材 ID）と排気ファン制御**: 各フィラメント種別で実出力を比較した結果、`0x38` が右エクストルーダの素材 ID、`0x39` が左エクストルーダ用（未使用 `0xFF`）であり、`u16` LE としては `0xFF00 | material_id` になることを確認。あわせて開始 G-code 末尾の排気ファン制御も素材別に切り替わる：
+  - **ABS (`0x00`) / PC (`0x05`) / ASA (`0x09`)**: `M652`（排気ファン OFF・保温優先）
+  - **PLA (`0x01`) / PETG (`0x07`) / PETG-CF10 (`0x0E`) / PLA-CF10 (`0x0F`)**: `M651 S255`（排気ファン 100%）
+  - **HS PLA (`0x16`)**: `M651 S128`（排気ファン 50%）
+- **ノズル径（0.3mm / 0.4mm / 0.6mm）**: ヘッダ上にノズル径専用フィールドは無く（`0x2C` `reserved0` は常に `0`）、`layer_height`・`perimeter_shells`・`print_speed` 等の数値差のみで表現される。
 - **壁（ウォール）と最初の数レイヤー低速化**: 専用のヘッダフラグは存在せず、`print_time` と `filament_0_usage` にのみ反映される。
+- **レイヤー進捗コメント（`~M27` の `Layer: X/Y`）**: FlashPrint はヘッダ部に `;layer_total_count: N`・`;layer_count: N`、各レイヤー先頭に `;layer:<height>`（ちょうど `N` 回）を出力する。OrcaSlicer 出力（`; total layer number: N` / `;LAYER_CHANGE`）のままだと実機 `~M27` が `Layer: 0/0` を返すため、`.gx` ラップ時に自動補完する。
 - **サムネイル BMP**: 80×60・24bit RGB 非圧縮 BMP（下から上へのボトムアップ、BGR 順）。OrcaSlicer が G-code 内に埋め込む `; thumbnail begin ...`（Base64 PNG）を標準ライブラリのみでデコード・アスペクト比維持リサイズして変換することで、実機タッチパネル上にカラープレビューが表示されることを確認済み。
 
 ---
