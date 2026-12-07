@@ -928,9 +928,35 @@
       }
     }
 
-    function openSnapshot(withLed) {
-      const url = withApiKeyQuery(`./api/v1/snapshot?with_led=${withLed ? "true" : "false"}&_t=${Date.now()}`);
-      window.open(url, "_blank", "noopener");
+    async function openSnapshot(withLed) {
+      const popup = window.open("", "_blank");
+      try {
+        const resp = await fetch(
+          `./api/v1/snapshot?with_led=${withLed ? "true" : "false"}&_t=${Date.now()}`,
+          { headers: apiHeaders() }
+        );
+        if (resp.status === 401) {
+          if (popup) popup.close();
+          toggleApiKeyBar(true);
+          throw new Error("API Key が必要です（401）");
+        }
+        if (!resp.ok) {
+          if (popup) popup.close();
+          throw new Error(`HTTP ${resp.status}`);
+        }
+        const blob = await resp.blob();
+        const blobUrl = URL.createObjectURL(blob);
+        if (popup) {
+          popup.opener = null;
+          popup.location.replace(blobUrl);
+        } else {
+          window.open(blobUrl, "_blank", "noopener");
+        }
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+      } catch (err) {
+        if (popup && !popup.closed) popup.close();
+        setActionMessage(`静止画取得に失敗: ${err.message}`, "error");
+      }
     }
 
     function scheduleNextPoll(online) {
