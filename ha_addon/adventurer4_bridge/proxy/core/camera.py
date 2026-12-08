@@ -23,13 +23,11 @@ class CameraStreamManager:
         self._active_clients: int = 0
         self._auto_snapshot_active: bool = False
         self._last_error: str | None = None
-        self._reconnect_event: asyncio.Event | None = None
 
     def start(self) -> None:
         if self._running:
             return
         self._running = True
-        self._reconnect_event = asyncio.Event()
         self._worker_task = asyncio.create_task(self._capture_loop())
 
     def stop(self) -> None:
@@ -43,11 +41,11 @@ class CameraStreamManager:
 
     def request_reconnect(self) -> None:
         """Force the upstream MJPEG reader to drop and reconnect immediately."""
-        if self._reconnect_event is not None:
-            self._reconnect_event.set()
-        if self._running and self._worker_task and not self._worker_task.done():
+        if not self._running:
+            return
+        if self._worker_task and not self._worker_task.done():
             self._worker_task.cancel()
-            self._worker_task = asyncio.create_task(self._capture_loop())
+        self._worker_task = asyncio.create_task(self._capture_loop())
 
     def get_status(self) -> dict[str, Any]:
         """Return current upstream/client relay status for UI visualization."""
@@ -103,11 +101,13 @@ class CameraStreamManager:
                                 self._last_error = None
                                 del buffer[: eoi + 2]
             except asyncio.CancelledError:
-                self._upstream_connected = False
+                if asyncio.current_task() is self._worker_task:
+                    self._upstream_connected = False
                 break
             except Exception as exc:
-                self._upstream_connected = False
-                self._last_error = str(exc)
+                if asyncio.current_task() is self._worker_task:
+                    self._upstream_connected = False
+                    self._last_error = str(exc)
                 logger.warning("Camera stream disconnected: %s. Retrying in %.1fs...", exc, backoff)
                 try:
                     await asyncio.sleep(backoff)
@@ -115,7 +115,8 @@ class CameraStreamManager:
                     break
                 backoff = min(backoff * 2.0, 30.0)
             else:
-                self._upstream_connected = False
+                if asyncio.current_task() is self._worker_task:
+                    self._upstream_connected = False
                 if self._running:
                     try:
                         await asyncio.sleep(1.5)

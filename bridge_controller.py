@@ -507,7 +507,7 @@ class BridgeController:
             frame = self.camera_relay.get_latest_frame(wait_timeout=wait_timeout)
 
         if not frame:
-            return 502, {"ok": False, "error": "カメラフレームを取得できませんでした"}
+            return 503, {"ok": False, "error": "カメラフレームを取得できませんでした"}
         saved = self.snapshot_manager.save_frame(frame)
         return 201, {"ok": True, "snapshot": saved}
 

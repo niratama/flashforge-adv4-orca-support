@@ -154,7 +154,11 @@ def create_api_router(
 
         if not frame:
             raise HTTPException(status_code=503, detail="Camera frame unavailable")
-        return Response(content=frame, media_type="image/jpeg")
+        return Response(
+            content=frame,
+            media_type="image/jpeg",
+            headers={"Cache-Control": "no-store"},
+        )
 
     @router.get("/api/v1/stream", dependencies=[Depends(require_api_key)])
     async def get_stream() -> StreamingResponse:

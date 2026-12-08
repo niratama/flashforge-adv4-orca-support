@@ -360,11 +360,14 @@ class TestBridgeController(unittest.TestCase):
                 start_background=False,
             )
 
-            # Empty camera returns 503 on camera.snapshot.latest
+            # Empty camera returns 503 on camera.snapshot.latest and capture_snapshot
             ctrl.camera_relay.get_latest_frame = MagicMock(return_value=None)
             res_empty = ctrl.handle_message({"id": 30, "action": "camera.snapshot.latest"})
             self.assertFalse(res_empty["ok"])
             self.assertEqual(res_empty["status"], 503)
+            cap_empty_code, cap_empty_data = ctrl.capture_snapshot()
+            self.assertEqual(cap_empty_code, 503)
+            self.assertFalse(cap_empty_data["ok"])
 
             # Valid frame returns JPEG data URL
             ctrl.camera_relay.get_latest_frame = MagicMock(return_value=b"\xff\xd8LIVE\xff\xd9")

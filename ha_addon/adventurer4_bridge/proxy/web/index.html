@@ -1014,10 +1014,18 @@
       }
     }
 
+    function clearSnapshotBlobCache() {
+      for (const url of snapshotBlobCache.values()) {
+        URL.revokeObjectURL(url);
+      }
+      snapshotBlobCache.clear();
+    }
+
     function saveApiKey() {
       const val = document.getElementById("api-key-input").value.trim();
       if (val) localStorage.setItem(STORAGE_KEY, val);
       else localStorage.removeItem(STORAGE_KEY);
+      clearSnapshotBlobCache();
       updateApiKeyButton();
       toggleApiKeyBar(false);
       refreshAll();
@@ -1027,6 +1035,7 @@
     function clearApiKey() {
       localStorage.removeItem(STORAGE_KEY);
       document.getElementById("api-key-input").value = "";
+      clearSnapshotBlobCache();
       updateApiKeyButton();
       refreshAll();
       setActionMessage("API Key をクリアしました");
@@ -1865,6 +1874,13 @@
         }
 
         const list = Array.isArray(data.snapshots) ? data.snapshots : [];
+        const validNames = new Set(list.map((item) => item.filename));
+        for (const [name, blobUrl] of snapshotBlobCache.entries()) {
+          if (!validNames.has(name)) {
+            URL.revokeObjectURL(blobUrl);
+            snapshotBlobCache.delete(name);
+          }
+        }
         const wasAtLatest = selectedSnapIndex === -1 || selectedSnapIndex === snapshotsChrono.length - 1;
         snapshotsChrono = list.slice().reverse();
 

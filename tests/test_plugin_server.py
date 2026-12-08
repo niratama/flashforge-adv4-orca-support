@@ -315,6 +315,7 @@ class TestPluginBridgeServer(unittest.TestCase):
         with urllib.request.urlopen(f"{self.base_url}/api/camera/snapshot", timeout=3) as resp:
             self.assertEqual(resp.status, 200)
             self.assertEqual(resp.headers.get_content_type(), "image/jpeg")
+            self.assertEqual(resp.headers.get("Cache-Control"), "no-store")
             self.assertEqual(resp.read(), b"\xff\xd8SNAPTEST\xff\xd9")
 
         with urllib.request.urlopen(f"{self.base_url}/", timeout=3) as resp:

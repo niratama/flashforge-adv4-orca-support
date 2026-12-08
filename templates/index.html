@@ -895,7 +895,6 @@
     const HTTP_BASE_URL = {{ http_base_url | default("") | tojson }};
     const API_KEY_STORAGE_KEY = "ff_bridge_api_key";
     let currentLedState = false;
-    let cameraRetryTimer = null;
 
     function getStoredApiKey() {
       try {
@@ -1307,10 +1306,6 @@
     function startCameraStream(resetBackoff = true) {
       if (!cameraEnabled) return;
       if (resetBackoff) camStreamRetryDelayMs = 30000;
-      if (cameraRetryTimer) {
-        clearTimeout(cameraRetryTimer);
-        cameraRetryTimer = null;
-      }
       stopFetchStream();
       stopSnapshotFallback();
       const gen = ++camGeneration;
@@ -1351,11 +1346,6 @@
         localStorage.setItem(CAMERA_ENABLED_STORAGE_KEY, cameraEnabled ? "true" : "false");
       } catch (_) {}
       updateCameraToggleButton();
-
-      if (cameraRetryTimer) {
-        clearTimeout(cameraRetryTimer);
-        cameraRetryTimer = null;
-      }
 
       const img = document.getElementById("camera-img");
       const fallback = document.getElementById("camera-fallback");

@@ -118,10 +118,19 @@ def _make_handler(
                     return
             logger.info("%s - %s", self.address_string(), format % args)
 
-        def _send_bytes(self, status: int, content_type: str, payload: bytes) -> None:
+        def _send_bytes(
+            self,
+            status: int,
+            content_type: str,
+            payload: bytes,
+            extra_headers: dict[str, str] | None = None,
+        ) -> None:
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(payload)))
+            if extra_headers:
+                for key, val in extra_headers.items():
+                    self.send_header(key, val)
             self.end_headers()
             self.wfile.write(payload)
 
@@ -226,7 +235,12 @@ def _make_handler(
                         {"ok": False, "error": "Camera frame unavailable"},
                     )
                     return
-                self._send_bytes(HTTPStatus.OK, "image/jpeg", frame)
+                self._send_bytes(
+                    HTTPStatus.OK,
+                    "image/jpeg",
+                    frame,
+                    extra_headers={"Cache-Control": "no-store"},
+                )
                 return
 
             if path == "/api/camera/snapshots":
