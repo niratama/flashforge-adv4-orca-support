@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import threading
+import time
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse
@@ -85,11 +86,17 @@ def _find_config_path(roots: tuple[Path, ...]) -> Path:
     return roots[0] / "config.json"
 
 
-def parse_bool_flag(value: str | None) -> bool:
-    """Parse common truthy query/form string flags."""
+def parse_bool_flag(value: Any, default: bool = False) -> bool:
+    """Parse JSON booleans, numbers, or common truthy query/form string flags."""
     if value is None:
-        return False
-    return value.strip().lower() in {"1", "true", "yes", "on"}
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on"}
+    return bool(value)
 
 
 def validate_camera_url(url: str) -> str:
@@ -455,12 +462,75 @@ class BridgeController:
     def list_snapshots(self) -> dict[str, Any]:
         return self.snapshot_manager.to_payload()
 
-    def capture_snapshot(self, wait_timeout: float = 5.0) -> tuple[int, dict[str, Any]]:
-        frame = self.camera_relay.get_latest_frame(wait_timeout=wait_timeout)
+    def capture_snapshot(
+        self,
+        wait_timeout: float = 5.0,
+        *,
+        with_led: bool = False,
+        led_settle_seconds: float = 0.5,
+    ) -> tuple[int, dict[str, Any]]:
+        frame: bytes | None = None
+        if with_led:
+            if self.uses_proxy and hasattr(self.client, "get_snapshot"):
+                try:
+                    frame = self.client.get_snapshot(
+                        with_led=True,
+                        timeout=max(float(wait_timeout), 10.0),
+                    )
+                except FlashforgeError as exc:
+                    return 502, {"ok": False, "error": str(exc)}
+            else:
+                was_led_on = False
+                try:
+                    st = self.client.get_status(quiet=True)
+                    was_led_on = bool(st.get("led"))
+                except Exception:
+                    was_led_on = False
+
+                turned_on = False
+                try:
+                    if not was_led_on:
+                        self.client.set_led(True)
+                        turned_on = True
+                        if led_settle_seconds > 0:
+                            time.sleep(led_settle_seconds)
+                    try:
+                        frame = self.camera_relay.get_latest_frame(
+                            wait_timeout=wait_timeout,
+                            require_new=turned_on,
+                        )
+                    except TypeError:
+                        frame = self.camera_relay.get_latest_frame(wait_timeout=wait_timeout)
+                except FlashforgeError as exc:
+                    return 502, {"ok": False, "error": str(exc)}
+                finally:
+                    if turned_on:
+                        try:
+                            self.client.set_led(False)
+                        except Exception as exc:
+                            logger.warning("Failed to restore LED off after snapshot: %s", exc)
+        else:
+            frame = self.camera_relay.get_latest_frame(wait_timeout=wait_timeout)
+
         if not frame:
-            return 502, {"ok": False, "error": "カメラフレームを取得できませんでした"}
+            return 503, {"ok": False, "error": "カメラフレームを取得できませんでした"}
         saved = self.snapshot_manager.save_frame(frame)
         return 201, {"ok": True, "snapshot": saved}
+
+    def get_latest_camera_frame(self, wait_timeout: float = 2.5) -> bytes | None:
+        return self.camera_relay.get_latest_frame(wait_timeout=wait_timeout)
+
+    def get_latest_camera_snapshot_data_url(
+        self, wait_timeout: float = 2.5
+    ) -> tuple[int, dict[str, Any]]:
+        frame = self.get_latest_camera_frame(wait_timeout=wait_timeout)
+        if not frame:
+            return 503, {"ok": False, "error": "Camera frame unavailable"}
+        b64 = base64.b64encode(frame).decode("ascii")
+        return 200, {
+            "ok": True,
+            "data_url": f"data:image/jpeg;base64,{b64}",
+        }
 
     def get_snapshot_path(self, filename: str) -> Path | None:
         return self.snapshot_manager.get_snapshot_path(filename)
@@ -650,7 +720,7 @@ class BridgeController:
         if action == "printer.cancel":
             return self.cancel_print()
         if action == "printer.led":
-            return self.set_led(bool(payload.get("on", True)))
+            return self.set_led(parse_bool_flag(payload.get("on"), default=True))
         if action == "printer.temperature.nozzle":
             return self.set_nozzle_temp(payload.get("target"))
         if action == "printer.temperature.bed":
@@ -658,17 +728,21 @@ class BridgeController:
         if action == "printer.speed":
             return self.set_print_speed(payload.get("percent"))
         if action == "printer.steppers":
-            return self.set_steppers(bool(payload.get("enabled", False)))
+            return self.set_steppers(parse_bool_flag(payload.get("enabled"), default=False))
         if action == "printer.emergency_stop":
             return self.emergency_stop()
         if action == "printer.position":
             return self.get_printer_position()
         if action == "camera.reconnect":
             return 200, self.reconnect_camera()
+        if action == "camera.snapshot.latest":
+            return self.get_latest_camera_snapshot_data_url()
         if action == "camera.snapshots.list":
             return 200, self.list_snapshots()
         if action == "camera.snapshots.capture":
-            return self.capture_snapshot()
+            return self.capture_snapshot(
+                with_led=parse_bool_flag(payload.get("with_led"), default=False)
+            )
         if action == "camera.snapshots.get":
             return self.get_snapshot_data_url(str(payload.get("filename") or ""))
         if action == "printer.files.list":

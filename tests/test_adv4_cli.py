@@ -76,7 +76,11 @@ class TestAdv4CliConfigAndProfiles(unittest.TestCase):
             )
             with mock.patch.dict(
                 os.environ,
-                {"ADV4_IP": "10.0.0.2", "ORCA_SLICER_BIN": "/usr/local/bin/orca-slicer"},
+                {
+                    "XDG_CONFIG_HOME": tmp,
+                    "ADV4_IP": "10.0.0.2",
+                    "ORCA_SLICER_BIN": "/usr/local/bin/orca-slicer",
+                },
                 clear=False,
             ):
                 cfg = adv4_cli.load_cli_config(args)
@@ -86,6 +90,40 @@ class TestAdv4CliConfigAndProfiles(unittest.TestCase):
             client = adv4_cli.build_client(cfg)
             self.assertEqual(client.host, "10.0.0.3")
             self.assertEqual(client.port, 8899)
+
+    def test_user_xdg_env_file_loaded_and_overridden_by_process_env(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            xdg_dir = Path(tmp) / "xdg"
+            env_dir = xdg_dir / "flashforge-adv4"
+            env_dir.mkdir(parents=True)
+            (env_dir / "env").write_text(
+                '# comment\n'
+                'export ADV4_PROXY_URL="http://192.168.1.99:8000"\n'
+                "ADV4_PROXY_API_KEY='file-secret'\n",
+                encoding="utf-8",
+            )
+            cfg_file = Path(tmp) / "config.json"
+            cfg_file.write_text(json.dumps({"printer": {"ip": "10.0.0.1"}}), encoding="utf-8")
+
+            parser = adv4_cli.build_parser()
+            args = parser.parse_args(["--config", str(cfg_file), "status"])
+            clean_env = {
+                k: v
+                for k, v in os.environ.items()
+                if k not in {"ADV4_PROXY_URL", "A4_PROXY_URL", "ADV4_PROXY_API_KEY"}
+            }
+            clean_env["XDG_CONFIG_HOME"] = str(xdg_dir)
+            with mock.patch.dict(os.environ, clean_env, clear=True):
+                cfg = adv4_cli.load_cli_config(args)
+            self.assertTrue(cfg["proxy"]["enabled"])
+            self.assertEqual(cfg["proxy"]["url"], "http://192.168.1.99:8000")
+            self.assertEqual(cfg["proxy"]["api_key"], "file-secret")
+
+            # Process environment variable overrides env file
+            clean_env["ADV4_PROXY_API_KEY"] = "env-override"
+            with mock.patch.dict(os.environ, clean_env, clear=True):
+                cfg2 = adv4_cli.load_cli_config(args)
+            self.assertEqual(cfg2["proxy"]["api_key"], "env-override")
 
     def test_discover_profiles_filters_by_type_and_query(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

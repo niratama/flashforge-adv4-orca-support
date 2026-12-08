@@ -57,7 +57,12 @@ WSL 上で手動起動しているブリッジサーバー（`app.py`）を、Wi
 
 - [x] `xgcode 1.0`（`.gx`）ヘッダーの拡充（OrcaSlicer G-code からのメタデータ・サムネイル抽出、`multi_extruder_type` の raft / support フラグ、`perimeter_shells` 設定）と Web UI での造形ジョブ情報・サムネイル表示
 - [x] セキュリティ・認証強化（`server.api_key` による POST 認証、Cross-origin POST 検証、PNG zlib 展開サイズ上限、カメラ URL バリデーション）
-- [x] プラグイン設定 UI（[orca_plugin/plugin.py](./orca_plugin/plugin.py) の `has_config_ui()` / `get_config_ui()` / `get_default_config()`、UI からの `api_key` 除外、設定マージ）と起動時自動開始・終了時ハング修正（単体テスト 42 件パス）
+- [x] プラグイン設定 UI（[orca_plugin/plugin.py](./orca_plugin/plugin.py) の `has_config_ui()` / `get_config_ui()` / `get_default_config()`、UI からの `api_key` 除外、設定マージ）と起動時自動開始・終了時ハング修正
+- [x] 印刷完了通知（OS トースト / OrcaSlicer アプリ内通知）と `印刷完了（確認待ち）` 検知（100% ＆ 目標温度 0°C）
+- [x] `.gx` ラップ時の FlashPrint 互換レイヤーコメント注入（`~M27` の `Layer: X/Y` 表示対応）
+- [x] Home Assistant OS（HAOS）プロキシ集約構成（[ha_addon/adventurer4_bridge/](./ha_addon/adventurer4_bridge/)：TCP `:8899` + カメラ `:8080` + REST/Ingress Web UI `:8000` + `proxy_client.py`）
+- [x] HA Web UI と Orca プラグインの機能同期（温度推移グラフ・静止画履歴・確認待ち表示・ジョブメタデータ・`LED撮影`・Fetch MJPEG／静止画フォールバック＆ストリーム復帰・温度上限 `265/110°C`・ポーリング間隔 `3s/5s`・`READY` 安全ガード統一・バージョン `0.4.0` 統一）
+- [x] `scripts/adv4_cli.py` の XDG ユーザー env ファイル（`~/.config/flashforge-adv4/env`）自動読み込み対応（単体テスト メイン 99 件 + HA アドオン 15 件パス）
 
 ---
 
@@ -78,7 +83,7 @@ OrcaSlicer 2.5.0+ の公式プラグイン仕様（`orca.pages.PagesPluginCapabi
 ### 準備タスク（完了済み）
 - [x] HTTP 非依存のコントローラー層（[bridge_controller.py](./bridge_controller.py)）を切り出し、[app.py](./app.py) と [orca_plugin/server.py](./orca_plugin/server.py) の共通ロジックを集約する
 - [x] [templates/index.html](./templates/index.html) の通信処理を `BridgeTransport`（`fetch` / `window.orca`）として抽象化する
-- [x] コントローラー層・`.gx` 変換・セキュリティ・プラグインライフサイクルの単体テストを拡充する（42 件パス）
+- [x] コントローラー層・`.gx` 変換・セキュリティ・プラグインライフサイクルの単体テストを拡充する
 
 ### Phase 1 タスク（`Pages` 専用タブ実装）
 - [x] [templates/index.html](./templates/index.html) の初期 `<img id="camera-img">` およびスナップショット画像 URL を `BridgeTransport` 経由でローカル HTTP ベース URL（`http://127.0.0.1:<port>`）対応にする

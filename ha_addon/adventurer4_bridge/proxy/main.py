@@ -11,6 +11,12 @@ import uvicorn
 
 from proxy.config import Settings, settings as default_settings
 from proxy.core.camera import CameraStreamManager, camera_manager as default_camera
+from proxy.core.history import (
+    BackgroundMonitor,
+    SnapshotManager,
+    TemperatureHistory,
+    build_history_services,
+)
 from proxy.core.session import PrinterSession, session_manager as default_session
 from proxy.servers.camera_proxy import start_camera_proxy
 from proxy.servers.rest_api import create_api_router
@@ -51,9 +57,22 @@ def create_app(
     enable_tcp_proxy: bool = True,
     enable_camera: bool = True,
     enable_camera_proxy: bool | None = None,
+    enable_monitor: bool = True,
+    temp_history: TemperatureHistory | None = None,
+    snapshot_manager: SnapshotManager | None = None,
 ) -> FastAPI:
     camera_proxy_enabled = (
         cfg.enable_camera_proxy if enable_camera_proxy is None else enable_camera_proxy
+    )
+    if temp_history is None or snapshot_manager is None:
+        default_hist, default_snap = build_history_services(cfg)
+        temp_history = temp_history or default_hist
+        snapshot_manager = snapshot_manager or default_snap
+    monitor = BackgroundMonitor(
+        session=session,
+        camera=camera,
+        temp_history=temp_history,
+        snapshot_manager=snapshot_manager,
     )
 
     @asynccontextmanager
@@ -61,6 +80,8 @@ def create_app(
         configure_logging(cfg.debug_logging)
         if enable_camera:
             camera.start()
+        if enable_monitor:
+            monitor.start()
         if enable_tcp_proxy:
             fastapi_app.state.tcp_server = await start_tcp_proxy(cfg=cfg, session=session)
         if camera_proxy_enabled:
@@ -68,6 +89,8 @@ def create_app(
         try:
             yield
         finally:
+            if enable_monitor:
+                await monitor.stop()
             if enable_camera:
                 camera.stop()
             camera_server = getattr(fastapi_app.state, "camera_server", None)
@@ -82,10 +105,21 @@ def create_app(
 
     fastapi_app = FastAPI(
         title="Adventurer 4 Bridge Gateway",
-        version="0.3.4",
+        version="0.4.0",
         lifespan=lifespan,
     )
-    fastapi_app.include_router(create_api_router(session=session, camera=camera, cfg=cfg))
+    fastapi_app.state.temp_history = temp_history
+    fastapi_app.state.snapshot_manager = snapshot_manager
+    fastapi_app.state.monitor = monitor
+    fastapi_app.include_router(
+        create_api_router(
+            session=session,
+            camera=camera,
+            cfg=cfg,
+            temp_history=temp_history,
+            snapshot_manager=snapshot_manager,
+        )
+    )
     return fastapi_app
 
 

@@ -19,7 +19,9 @@ and this repository's conventions.
    OrcaSlicer runs plugins inside an embedded CPython interpreter. Do not
    require `Flask` or third-party packages in `orca_plugin/`. Use Python
    standard library modules (e.g., `http.server.ThreadingHTTPServer`,
-   `email.parser.BytesParser`, `urllib.request`, `threading`, `zipfile`).
+   `http.client`, `email.parser.BytesParser`, `threading`, `zipfile`).
+   Prefer `http.client` directly over `urllib.request` so OrcaSlicer's audit
+   hook checks host-level connections rather than prompting per endpoint URL.
 2. **Keep `plugin.py` testable outside OrcaSlicer**:
    Guard `import orca` with `try ... except ImportError: orca = None`, put
    core logic in pure-Python mixins (`PagesBridgeMixin`, `PrinterAgentMixin`),
@@ -28,9 +30,9 @@ and this repository's conventions.
    Only `plugin.py` (and `orca-plugin.json`) should sit at the top level of
    the built plugin folder (`dist/flashforge_adv4_bridge/`). Place helper
    modules (`server.py`, `printer_agent.py`, `bridge_controller.py`,
-   `bridge_services.py`, `flashforge_client.py`) under `lib/` in the bundle
-   and configure `sys.path` in `plugin.py` for both `lib/` (built) and repo
-   root (dev/test).
+   `bridge_services.py`, `flashforge_client.py`, `proxy_client.py`) under
+   `lib/` in the bundle and configure `sys.path` in `plugin.py` for both
+   `lib/` (built) and repo root (dev/test).
 4. **Never block the OrcaSlicer UI thread**:
    `ScriptPluginCapabilityBase.execute()`, `PrinterAgentBase.start_discovery()`,
    `connect_printer()`, and `disconnect_printer()` (3 s shutdown deadline) run
@@ -44,8 +46,10 @@ and this repository's conventions.
    - Call `orca.request_permissions(...)` inside `register_capabilities()`
      (guarded with `hasattr(orca, "request_permissions")` and `TypeError`
      fallback for `fs_create`/`fs_delete`) for `fs_read`, `fs_readwrite`,
-     `network_http`, `network_socket` (including `('127.0.0.1', 0)` for the
-     ephemeral `CameraRelayServer`), and `threading`.
+     `network_http` (host-level grants for HA proxy mode), `network_socket`
+     (including `('127.0.0.1', 0)` when `CameraRelayServer` is needed),
+     `threading`, and `process` (fixed command line when OS toast notifications
+     are enabled via `notifications.print_complete_mode`).
    - Store persistent data (snapshots, debug logs) under
      `orca_plugins/plugin_data/<plugin_id>/` via `resolve_plugin_data_dir()`.
 6. **UI theming & security hygiene**:

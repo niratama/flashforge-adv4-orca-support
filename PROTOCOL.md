@@ -43,9 +43,14 @@ Flashforge Adventurer 4（`Control Success V2.1.` ファームウェア）の TC
 | `~M106\r\n` / `~M107\r\n` | 冷却ファン ON / OFF | `CMD M106 Received.\r\nok` |
 | `~M114\r\n` | 現在座標の取得 | `CMD M114 Received.\r\nX:0.00 Y:0.00 Z:0.00 A:0.00 B:0.00\r\nok` |
 | `~M17\r\n` / `~M18\r\n` | ステッパーモーター励磁 / 解除 | `CMD M18 Received.\r\nok` |
+| `~G28\r\n`（または `~G28 X Y Z\r\n`） | ホーム復帰（待機中 `READY` 限定） | `CMD G28 Received.\r\nok` |
+| `~G91\r\n` → `~G1 X10.00 F3000\r\n` → `~G90\r\n` | 相対軸移動（待機中 `READY` 限定、移動後に絶対座標へ戻す） | `CMD G1 Received.\r\nok` |
 | `~M112\r\n` | 緊急停止（全動作・加熱の即時停止） | `CMD M112 Received.\r\nok` |
 
 ※ FlashPrint の接続時には上記に加えて `~M650\r\n`（`X: 1.0 Y: 0.5`）および `~M114\r\n`（現在座標）も送信されていました。
+
+> [!NOTE]
+> **印刷完了後の本体確認待ち挙動**: 造形が完了しても本体タッチパネルで確認（OK）を押すまで、`~M119` は `MachineStatus: BUILDING_FROM_SD` のまま返ります。本リポジトリ（Orca プラグイン・HA アドオン共通）では、`MachineStatus == BUILDING_FROM_SD` かつ `~M27` の進捗が `100%` かつ `~M105` のノズル・ベッド目標温度がともに `0` の状態を **「印刷完了（確認待ち）」**（`print_awaiting_confirmation = true`）として判別しています。
 
 ---
 

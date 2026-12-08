@@ -22,7 +22,16 @@ from pydantic import BaseModel
 
 from proxy.config import Settings, settings as default_settings
 from proxy.core.camera import CameraStreamManager, camera_manager as default_camera
-from proxy.core.session import PrinterSession, session_manager as default_session
+from proxy.core.history import (
+    SnapshotManager,
+    TemperatureHistory,
+    build_history_services,
+)
+from proxy.core.session import (
+    PrinterNotReadyError,
+    PrinterSession,
+    session_manager as default_session,
+)
 
 
 class RawCommandRequest(BaseModel):
@@ -33,11 +42,13 @@ class StartFileRequest(BaseModel):
     path: str
 
 
-def _parse_bool_flag(value: Any) -> bool:
+def _parse_bool_flag(value: Any, default: bool = False) -> bool:
+    if value is None:
+        return default
     if isinstance(value, bool):
         return value
-    if value is None:
-        return False
+    if isinstance(value, (int, float)):
+        return value != 0
     return str(value).strip().lower() in {"1", "true", "yes", "on"}
 
 
@@ -88,8 +99,15 @@ def create_api_router(
     session: PrinterSession = default_session,
     camera: CameraStreamManager = default_camera,
     cfg: Settings = default_settings,
+    *,
+    temp_history: TemperatureHistory | None = None,
+    snapshot_manager: SnapshotManager | None = None,
 ) -> APIRouter:
     router = APIRouter()
+    if temp_history is None or snapshot_manager is None:
+        default_hist, default_snap = build_history_services(cfg)
+        temp_history = temp_history or default_hist
+        snapshot_manager = snapshot_manager or default_snap
 
     @router.get("/", response_class=FileResponse, include_in_schema=False)
     def web_dashboard() -> FileResponse:
@@ -112,7 +130,10 @@ def create_api_router(
     @router.get("/api/v1/status", dependencies=[Depends(require_api_key)])
     async def get_status() -> dict[str, Any]:
         try:
-            return await session.get_unified_status()
+            status = await session.get_unified_status()
+            temp_history.record(status)
+            status["camera"] = camera.get_status()
+            return status
         except Exception as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
@@ -135,7 +156,11 @@ def create_api_router(
 
         if not frame:
             raise HTTPException(status_code=503, detail="Camera frame unavailable")
-        return Response(content=frame, media_type="image/jpeg")
+        return Response(
+            content=frame,
+            media_type="image/jpeg",
+            headers={"Cache-Control": "no-store"},
+        )
 
     @router.get("/api/v1/stream", dependencies=[Depends(require_api_key)])
     async def get_stream() -> StreamingResponse:
@@ -148,6 +173,50 @@ def create_api_router(
                 "X-Accel-Buffering": "no",
             },
         )
+
+    @router.post("/api/v1/camera/reconnect", dependencies=[Depends(require_api_key)])
+    async def reconnect_camera() -> dict[str, Any]:
+        camera.request_reconnect()
+        return {"ok": True}
+
+    @router.get("/api/v1/history/temperature", dependencies=[Depends(require_api_key)])
+    async def get_temperature_history() -> dict[str, Any]:
+        return temp_history.to_payload()
+
+    @router.get("/api/v1/snapshots", dependencies=[Depends(require_api_key)])
+    async def list_snapshots() -> dict[str, Any]:
+        return snapshot_manager.to_payload()
+
+    @router.post("/api/v1/snapshots", status_code=201, dependencies=[Depends(require_api_key)])
+    async def capture_snapshot(
+        with_led: bool = Query(default=False),
+        payload: dict[str, Any] | None = Body(default=None),
+    ) -> dict[str, Any]:
+        use_led = with_led
+        if payload and "with_led" in payload:
+            use_led = _parse_bool_flag(payload.get("with_led"), default=False)
+        if use_led:
+            try:
+                frame = await session.capture_with_led(camera.get_latest_frame)
+            except Exception as exc:
+                raise HTTPException(status_code=502, detail=str(exc)) from exc
+        else:
+            frame = camera.get_latest_frame()
+
+        if not frame:
+            raise HTTPException(status_code=503, detail="Camera frame unavailable")
+        try:
+            saved = snapshot_manager.save_frame(frame)
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+        return {"ok": True, "snapshot": saved}
+
+    @router.get("/api/v1/snapshots/{filename}", dependencies=[Depends(require_api_key)])
+    async def get_saved_snapshot(filename: str) -> Response:
+        snap_path = snapshot_manager.get_snapshot_path(filename)
+        if snap_path is None:
+            raise HTTPException(status_code=404, detail="Snapshot not found")
+        return Response(content=snap_path.read_bytes(), media_type="image/jpeg")
 
     @router.post("/api/v1/print", dependencies=[Depends(require_api_key)])
     async def start_print(
@@ -186,6 +255,9 @@ def create_api_router(
             "emergency_stop": "~M112",
         }
         try:
+            if act in {"steppers_enable", "steppers_disable", "home", "move"}:
+                await session.ensure_ready_for_motion()
+
             if act in simple_map:
                 res = await session.execute_command(simple_map[act])
             elif act == "nozzle_temp":
@@ -219,6 +291,8 @@ def create_api_router(
                 raise HTTPException(status_code=400, detail=f"Unsupported action: {action}")
         except HTTPException:
             raise
+        except PrinterNotReadyError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except (KeyError, TypeError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=f"Invalid parameters: {exc}") from exc
         except Exception as exc:
@@ -249,8 +323,11 @@ def create_api_router(
     @router.post("/api/v1/files/start", dependencies=[Depends(require_api_key)])
     async def start_existing_file(req: StartFileRequest) -> dict[str, Any]:
         try:
+            await session.ensure_ready_for_motion()
             name = await session.start_existing_print(req.path)
             return {"status": "success", "filename": name}
+        except PrinterNotReadyError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except Exception as exc:

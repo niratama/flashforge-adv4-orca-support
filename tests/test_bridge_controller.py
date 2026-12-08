@@ -348,6 +348,74 @@ class TestBridgeController(unittest.TestCase):
         self.assertEqual(FlashforgeClient.sanitize_filename("dir/my test.gcode"), "my_test.gcode")
         self.assertEqual(FlashforgeClient.sanitize_filename("   "), "print_job.gcode")
 
+    def test_capture_snapshot_with_led_and_latest_camera_rpc(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            mock_client = MagicMock(spec=FlashforgeClient)
+            mock_client.get_status.return_value = {"machine_status": "READY", "led": False}
+
+            ctrl = BridgeController(
+                config=_sample_config(Path(tmpdir) / "snaps"),
+                base_dir=Path(tmpdir),
+                client=mock_client,
+                start_background=False,
+            )
+
+            # Empty camera returns 503 on camera.snapshot.latest and capture_snapshot
+            ctrl.camera_relay.get_latest_frame = MagicMock(return_value=None)
+            res_empty = ctrl.handle_message({"id": 30, "action": "camera.snapshot.latest"})
+            self.assertFalse(res_empty["ok"])
+            self.assertEqual(res_empty["status"], 503)
+            cap_empty_code, cap_empty_data = ctrl.capture_snapshot()
+            self.assertEqual(cap_empty_code, 503)
+            self.assertFalse(cap_empty_data["ok"])
+
+            # Valid frame returns JPEG data URL
+            ctrl.camera_relay.get_latest_frame = MagicMock(return_value=b"\xff\xd8LIVE\xff\xd9")
+            res_live = ctrl.handle_message({"id": 31, "action": "camera.snapshot.latest"})
+            self.assertTrue(res_live["ok"])
+            self.assertTrue(res_live["data"]["data_url"].startswith("data:image/jpeg;base64,"))
+
+            # Direct LED capture toggles LED ON then restores OFF
+            code, data = ctrl.capture_snapshot(with_led=True, led_settle_seconds=0.0)
+            self.assertEqual(code, 201)
+            self.assertTrue(data["ok"])
+            self.assertEqual(
+                [call.args for call in mock_client.set_led.call_args_list],
+                [(True,), (False,)],
+            )
+
+            # Proxy mode delegates with_led capture to client.get_snapshot(with_led=True)
+            proxy_cfg = _sample_config(Path(tmpdir) / "snaps2")
+            proxy_cfg["proxy"] = {"enabled": True, "url": "http://127.0.0.1:8000"}
+            proxy_ctrl = BridgeController(
+                config=proxy_cfg,
+                base_dir=Path(tmpdir),
+                client=MagicMock(),
+                start_background=False,
+            )
+            proxy_ctrl.client.get_snapshot.return_value = b"\xff\xd8PROXYLED\xff\xd9"
+            res_proxy = proxy_ctrl.handle_message(
+                {"id": 32, "action": "camera.snapshots.capture", "payload": {"with_led": True}}
+            )
+            self.assertTrue(res_proxy["ok"])
+            proxy_ctrl.client.get_snapshot.assert_called_once()
+
+            # String "false" must NOT trigger LED capture
+            proxy_ctrl.client.get_snapshot.reset_mock()
+            proxy_ctrl.camera_relay.get_latest_frame = MagicMock(return_value=b"\xff\xd8PLAIN\xff\xd9")
+            res_false = proxy_ctrl.handle_message(
+                {"id": 33, "action": "camera.snapshots.capture", "payload": {"with_led": "false"}}
+            )
+            self.assertTrue(res_false["ok"])
+            proxy_ctrl.client.get_snapshot.assert_not_called()
+
+    def test_flashforge_client_temperature_limits_265_and_110(self) -> None:
+        client = FlashforgeClient(host="127.0.0.1", port=8899)
+        with self.assertRaises(ValueError):
+            client.set_nozzle_temp(266)
+        with self.assertRaises(ValueError):
+            client.set_bed_temp(111)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -3,7 +3,7 @@
 # name = "Flashforge Adventurer 4 Bridge"
 # description = "Local OctoPrint-compatible bridge and Device tab Web UI for Flashforge Adventurer 4."
 # author = "local"
-# version = "0.1.0"
+# version = "0.4.0"
 # ///
 
 """OrcaSlicer 2.5.0+ Python plugin entrypoint (Pattern A: auto-start local bridge)."""

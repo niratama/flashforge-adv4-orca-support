@@ -121,8 +121,45 @@ class CliError(RuntimeError):
 # ---------------------------------------------------------------------------
 
 
+def resolve_user_env_path() -> Path:
+    """Return the XDG user env file path (~/.config/flashforge-adv4/env)."""
+    xdg_raw = os.getenv("XDG_CONFIG_HOME", "").strip()
+    base = Path(xdg_raw).expanduser() if xdg_raw else (Path.home() / ".config")
+    return base / "flashforge-adv4" / "env"
+
+
+def load_env_file(path: Path | None = None) -> dict[str, str]:
+    """Parse KEY=VALUE lines (supporting optional 'export ' and quotes) from a user env file."""
+    target = path or resolve_user_env_path()
+    try:
+        if not target.is_file():
+            return {}
+        text = target.read_text(encoding="utf-8")
+    except OSError:
+        return {}
+
+    parsed: dict[str, str] = {}
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export ") :].strip()
+        if "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key = key.strip()
+        val = val.strip()
+        if not key:
+            continue
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in {'"', "'"}:
+            val = val[1:-1]
+        parsed[key] = val
+    return parsed
+
+
 def load_cli_config(args: argparse.Namespace) -> dict[str, Any]:
-    """Load config.json (or config-example.json) and apply env + CLI overrides."""
+    """Load config.json (or config-example.json) and apply user env file + env + CLI overrides."""
     config_path: Path | None = None
     if getattr(args, "config", None):
         config_path = Path(args.config).expanduser()
@@ -143,6 +180,11 @@ def load_cli_config(args: argparse.Namespace) -> dict[str, Any]:
         except Exception as exc:
             raise CliError(f"Failed to parse config {config_path}: {exc}") from exc
 
+    file_env = load_env_file()
+
+    def _get_env(name: str) -> str | None:
+        return os.getenv(name) or file_env.get(name) or None
+
     printer = dict(raw.get("printer") or {})
     proxy = dict(raw.get("proxy") or {})
     cli = dict(raw.get("cli") or {})
@@ -151,15 +193,15 @@ def load_cli_config(args: argparse.Namespace) -> dict[str, Any]:
 
     ip = (
         getattr(args, "ip", None)
-        or os.getenv("ADV4_IP")
-        or os.getenv("PRINTER_IP")
+        or _get_env("ADV4_IP")
+        or _get_env("PRINTER_IP")
         or printer.get("ip")
         or "192.168.1.100"
     )
     port_raw = (
         getattr(args, "port", None)
-        or os.getenv("ADV4_PORT")
-        or os.getenv("PRINTER_PORT")
+        or _get_env("ADV4_PORT")
+        or _get_env("PRINTER_PORT")
         or printer.get("port")
         or 8899
     )
@@ -171,14 +213,14 @@ def load_cli_config(args: argparse.Namespace) -> dict[str, Any]:
     )
     camera_url = (
         getattr(args, "camera_url", None)
-        or os.getenv("ADV4_CAMERA_URL")
-        or os.getenv("CAMERA_URL")
+        or _get_env("ADV4_CAMERA_URL")
+        or _get_env("CAMERA_URL")
         or printer.get("camera_url")
         or f"http://{ip}:8080/?action=stream"
     )
     direct_flag = bool(getattr(args, "direct", False))
     cli_proxy_url = getattr(args, "proxy_url", None)
-    env_proxy_url = os.getenv("ADV4_PROXY_URL") or os.getenv("A4_PROXY_URL")
+    env_proxy_url = _get_env("ADV4_PROXY_URL") or _get_env("A4_PROXY_URL")
     cfg_proxy_url = str(proxy.get("url") or "").strip()
     if direct_flag:
         proxy_enabled = False
@@ -207,13 +249,13 @@ def load_cli_config(args: argparse.Namespace) -> dict[str, Any]:
 
     proxy_api_key = (
         getattr(args, "proxy_api_key", None)
-        or os.getenv("ADV4_PROXY_API_KEY")
+        or _get_env("ADV4_PROXY_API_KEY")
         or str(proxy.get("api_key") or "").strip()
         or None
     )
     orca_bin = (
         getattr(args, "orca_bin", None)
-        or os.getenv("ORCA_SLICER_BIN")
+        or _get_env("ORCA_SLICER_BIN")
         or cli.get("orca_bin")
         or "orca-slicer"
     )

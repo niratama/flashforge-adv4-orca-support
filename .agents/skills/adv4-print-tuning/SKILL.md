@@ -15,7 +15,9 @@ Use `scripts/adv4_cli.py` together with `orca-slicer` CLI to run an iterative
 
 ## Connection Mode (HA Proxy vs Direct)
 
-- When the Home Assistant hybrid proxy (`ha_addon/adventurer4_bridge/`) is running, set `ADV4_PROXY_URL` (e.g. `http://192.168.1.50:8000`) and optionally `ADV4_PROXY_API_KEY`, or pass `--proxy-url` / `--proxy-api-key` before the subcommand.
+- When the Home Assistant hybrid proxy (`ha_addon/adventurer4_bridge/`) is running, configure `ADV4_PROXY_URL` (e.g. `http://192.168.1.50:8000`) and optionally `ADV4_PROXY_API_KEY`:
+  - Recommended: store them in `~/.config/flashforge-adv4/env` (respects `$XDG_CONFIG_HOME`, `chmod 600`), which `scripts/adv4_cli.py` loads automatically across all worktrees.
+  - Precedence: CLI flags (`--proxy-url` / `--proxy-api-key` / `--direct`) > process env vars > `~/.config/flashforge-adv4/env` > `config.json`.
 - `snapshot --led` automatically delegates atomic LED toggle + frame capture to the HA proxy when proxy mode is active.
 - Pass `--direct` to bypass proxy settings and connect directly to the printer (`:8899` / `:8080`).
 

@@ -27,6 +27,13 @@ class Settings:
     enable_camera_proxy: bool = True
     debug_logging: bool = False
     max_upload_bytes: int = 104857600
+    history_temperature_hours: float = 4.0
+    history_sample_interval_seconds: float = 5.0
+    snapshot_enabled: bool = True
+    snapshot_only_while_printing: bool = True
+    snapshot_interval_seconds: int = 60
+    snapshot_max_count: int = 200
+    snapshot_dir: str = "/data/snapshots"
 
 
 def load_settings(options_path: Path | None = None) -> Settings:
@@ -64,6 +71,19 @@ def load_settings(options_path: Path | None = None) -> Settings:
         debug_logging=os.getenv("DEBUG_LOGGING", "false").lower()
         in {"1", "true", "yes", "on"},
         max_upload_bytes=int(os.getenv("MAX_UPLOAD_BYTES", "104857600")),
+        history_temperature_hours=float(os.getenv("HISTORY_TEMPERATURE_HOURS", "4.0")),
+        history_sample_interval_seconds=float(
+            os.getenv("HISTORY_SAMPLE_INTERVAL_SECONDS", "5.0")
+        ),
+        snapshot_enabled=os.getenv("SNAPSHOT_ENABLED", "true").lower()
+        in {"1", "true", "yes", "on"},
+        snapshot_only_while_printing=os.getenv(
+            "SNAPSHOT_ONLY_WHILE_PRINTING", "true"
+        ).lower()
+        in {"1", "true", "yes", "on"},
+        snapshot_interval_seconds=int(os.getenv("SNAPSHOT_INTERVAL_SECONDS", "60")),
+        snapshot_max_count=int(os.getenv("SNAPSHOT_MAX_COUNT", "200")),
+        snapshot_dir=os.getenv("SNAPSHOT_DIR", "/data/snapshots"),
     )
 
 

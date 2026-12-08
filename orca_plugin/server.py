@@ -118,10 +118,19 @@ def _make_handler(
                     return
             logger.info("%s - %s", self.address_string(), format % args)
 
-        def _send_bytes(self, status: int, content_type: str, payload: bytes) -> None:
+        def _send_bytes(
+            self,
+            status: int,
+            content_type: str,
+            payload: bytes,
+            extra_headers: dict[str, str] | None = None,
+        ) -> None:
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(payload)))
+            if extra_headers:
+                for key, val in extra_headers.items():
+                    self.send_header(key, val)
             self.end_headers()
             self.wfile.write(payload)
 
@@ -218,6 +227,22 @@ def _make_handler(
                     pass
                 return
 
+            if path == "/api/camera/snapshot":
+                frame = controller.get_latest_camera_frame(wait_timeout=2.5)
+                if not frame:
+                    self._send_json(
+                        HTTPStatus.SERVICE_UNAVAILABLE,
+                        {"ok": False, "error": "Camera frame unavailable"},
+                    )
+                    return
+                self._send_bytes(
+                    HTTPStatus.OK,
+                    "image/jpeg",
+                    frame,
+                    extra_headers={"Cache-Control": "no-store"},
+                )
+                return
+
             if path == "/api/camera/snapshots":
                 self._send_json(HTTPStatus.OK, controller.list_snapshots())
                 return
@@ -300,7 +325,9 @@ def _make_handler(
                     return
 
                 if path == "/api/printer/led":
-                    self._send_json(*controller.set_led(bool(payload.get("on", True))))
+                    self._send_json(
+                        *controller.set_led(parse_bool_flag(payload.get("on"), default=True))
+                    )
                 elif path == "/api/printer/temperature/nozzle":
                     self._send_json(*controller.set_nozzle_temp(payload.get("target")))
                 elif path == "/api/printer/temperature/bed":
@@ -308,7 +335,11 @@ def _make_handler(
                 elif path == "/api/printer/speed":
                     self._send_json(*controller.set_print_speed(payload.get("percent")))
                 elif path == "/api/printer/steppers":
-                    self._send_json(*controller.set_steppers(bool(payload.get("enabled", False))))
+                    self._send_json(
+                        *controller.set_steppers(
+                            parse_bool_flag(payload.get("enabled"), default=False)
+                        )
+                    )
                 else:
                     target = str(payload.get("filename") or payload.get("path") or "")
                     self._send_json(*controller.start_printer_file(target))
@@ -341,7 +372,17 @@ def _make_handler(
                 return
 
             if path == "/api/camera/snapshots":
-                self._send_json(*controller.capture_snapshot())
+                query = parse_qs(urlparse(self.path).query)
+                with_led = parse_bool_flag((query.get("with_led") or [""])[0])
+                if body:
+                    try:
+                        payload = self._read_json_body(body)
+                    except (json.JSONDecodeError, ValueError) as exc:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+                        return
+                    if "with_led" in payload:
+                        with_led = parse_bool_flag(payload.get("with_led"), default=False)
+                self._send_json(*controller.capture_snapshot(with_led=with_led))
                 return
 
             self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Not found: {path}"})
@@ -464,6 +505,24 @@ def _make_camera_relay_handler(controller: BridgeController) -> type[BaseHTTPReq
                         self.wfile.flush()
                 except (BrokenPipeError, ConnectionResetError, OSError):
                     pass
+                return
+
+            if path == "/api/camera/snapshot":
+                frame = controller.get_latest_camera_frame(wait_timeout=2.5)
+                if not frame:
+                    body = b'{"ok":false,"error":"Camera frame unavailable"}'
+                    self.send_response(HTTPStatus.SERVICE_UNAVAILABLE)
+                    self.send_header("Content-Type", "application/json; charset=utf-8")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "image/jpeg")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(frame)))
+                self.end_headers()
+                self.wfile.write(frame)
                 return
 
             if path.startswith("/api/camera/snapshots/"):

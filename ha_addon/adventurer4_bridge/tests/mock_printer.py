@@ -20,6 +20,8 @@ class MockAdventurer4Printer:
         self.nozzle_target = 210.0
         self.bed_temp = 59.8
         self.bed_target = 60.0
+        self.bytes_printed = 2500
+        self.bytes_total = 10000
         self.received_commands: list[str] = []
         self.uploaded_files: dict[str, bytes] = {}
         self.started_files: list[str] = []
@@ -81,9 +83,12 @@ class MockAdventurer4Printer:
                     )
                     writer.write(resp.encode("utf-8"))
                 elif cmd == "~M27":
-                    writer.write(
-                        b"CMD M27 Received.\r\nSD printing byte 2500/10000\r\nLayer: 5/20\r\nok\r\n"
+                    resp = (
+                        f"CMD M27 Received.\r\n"
+                        f"SD printing byte {self.bytes_printed}/{self.bytes_total}\r\n"
+                        f"Layer: 5/20\r\nok\r\n"
                     )
+                    writer.write(resp.encode("utf-8"))
                 elif cmd == "~M114":
                     writer.write(
                         b"CMD M114 Received.\r\nX:10.00 Y:20.50 Z:5.20 A:0.00 B:0.00\r\nok\r\n"

@@ -1,6 +1,6 @@
 name: "Flashforge Adventurer 4 Bridge"
 description: "Hybrid TCP 8899 Proxy, REST API, OctoPrint-compatible Upload API, and Camera Gateway for Flashforge Adventurer 4"
-version: "0.3.4"
+version: "0.4.0"
 slug: "adventurer4_bridge"
 init: false
 arch:
@@ -32,6 +32,13 @@ options:
   enable_octoprint_compat: true
   enable_camera_proxy: true
   debug_logging: false
+  history_temperature_hours: 4.0
+  history_sample_interval_seconds: 5.0
+  snapshot_enabled: true
+  snapshot_only_while_printing: true
+  snapshot_interval_seconds: 60
+  snapshot_max_count: 200
+  snapshot_dir: "/data/snapshots"
 schema:
   printer_ip: str
   printer_tcp_port: port
@@ -43,3 +50,10 @@ schema:
   enable_octoprint_compat: bool
   enable_camera_proxy: bool
   debug_logging: bool
+  history_temperature_hours: float(0.1,72.0)?
+  history_sample_interval_seconds: float(1.0,300.0)?
+  snapshot_enabled: bool?
+  snapshot_only_while_printing: bool?
+  snapshot_interval_seconds: int(1,3600)?
+  snapshot_max_count: int(1,5000)?
+  snapshot_dir: str?

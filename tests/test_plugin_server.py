@@ -310,6 +310,33 @@ class TestPluginBridgeServer(unittest.TestCase):
         finally:
             secured.stop()
 
+    def test_camera_snapshot_latest_and_synced_template_features(self) -> None:
+        self.bridge.camera_relay._publish_frame(b"\xff\xd8SNAPTEST\xff\xd9")
+        with urllib.request.urlopen(f"{self.base_url}/api/camera/snapshot", timeout=3) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(resp.headers.get_content_type(), "image/jpeg")
+            self.assertEqual(resp.headers.get("Cache-Control"), "no-store")
+            self.assertEqual(resp.read(), b"\xff\xd8SNAPTEST\xff\xd9")
+
+        # POST /api/camera/snapshots with string "false" must not toggle LED
+        snap_req = urllib.request.Request(
+            f"{self.base_url}/api/camera/snapshots",
+            data=json.dumps({"with_led": "false"}).encode("utf-8"),
+            method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(snap_req, timeout=3) as resp:
+            self.assertEqual(resp.status, 201)
+        self.mock_client.set_led.assert_not_called()
+
+        with urllib.request.urlopen(f"{self.base_url}/", timeout=3) as resp:
+            html_body = resp.read().decode("utf-8")
+            self.assertIn("ff_bridge_temp_range", html_body)
+            self.assertIn("camera-stream-retry-btn", html_body)
+            self.assertIn("captureSnapshot(true)", html_body)
+            self.assertIn('max="265"', html_body)
+            self.assertIn('max="110"', html_body)
+
 
 class TestPluginConfigUI(unittest.TestCase):
     def test_parse_and_merge_orca_config(self) -> None:

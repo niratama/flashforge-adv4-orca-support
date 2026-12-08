@@ -11,11 +11,14 @@ Home Assistant OS（HAOS）上で常駐し、Flashforge Adventurer 4 実機へ�
   - `GET /?action=stream`（および `/`・`/stream`）: MJPEG ストリーム
   - `GET /?action=snapshot`（および `/snapshot`）: 最新フレームの JPEG スナップショット
 - **HTTP `:8000` Web UI & REST API（`/`・`/api/v1/*`）**: ブラウザ／HA Ingress ダッシュボード、OrcaSlicer プラグイン、`adv4_cli.py`、Generic Camera 向け
-  - `GET /`: ダッシュボード Web UI（ライブカメラ・温度・進捗・レイヤー表示・造形制御・ファイル送信・軸移動・本体ファイル一覧。HA の **Open Web UI** / サイドバー表示（Ingress）にも対応）
+  - `GET /`: ダッシュボード Web UI（ライブカメラ・Fetch MJPEG／静止画フォールバック＆ストリーム復帰・温度推移グラフ・静止画履歴・ジョブメタデータ・`印刷完了（確認待ち）` 表示・造形制御・ファイル送信・軸移動・本体ファイル一覧。HA の **Open Web UI** / サイドバー表示（Ingress）にも対応）
   - `GET /api/v1/status` / `GET /api/v1/info`
-  - `GET /api/v1/snapshot?with_led=false|true` / `GET /api/v1/stream`
-  - `POST /api/v1/print`（`.gcode` の自動 `.gx` ラップ + 実機検証済み `raw` 転送 + 造形開始）
-  - `POST /api/v1/control/{action}`（`pause`, `resume`, `cancel`, `led_on`, `led_off`, `fan_on`, `fan_off`, `steppers_enable`, `steppers_disable`, `emergency_stop`, `nozzle_temp`, `bed_temp`, `print_speed`, `home`, `move`）
+  - `GET /api/v1/snapshot?with_led=false|true` / `GET /api/v1/stream` / `POST /api/v1/camera/reconnect`
+  - `GET /api/v1/history/temperature`（温度履歴取得）
+  - `GET /api/v1/snapshots` / `POST /api/v1/snapshots?with_led=false|true` / `GET /api/v1/snapshots/{filename}`（静止画履歴の一覧・手動保存・取得）
+  - `POST /api/v1/print`（`.gcode` の自動 `.gx` ラップ + レイヤーコメント注入 + 実機検証済み `raw` 転送 + 造形開始）
+  - `POST /api/v1/control/{action}`（`pause`, `resume`, `cancel`, `led_on`, `led_off`, `fan_on`, `fan_off`, `steppers_enable`, `steppers_disable`, `emergency_stop`, `nozzle_temp` [0..265], `bed_temp` [0..110], `print_speed` [10..200], `home`, `move`）
+    - ※ `move` / `home` / `steppers_enable` / `steppers_disable` および `POST /api/v1/files/start` は安全ガードにより **`MachineStatus == READY` のときのみ許可**（それ以外は `409 Conflict`）
   - `GET /api/v1/files` / `GET /api/v1/files/thumbnail` / `POST /api/v1/files/start` / `POST /api/v1/raw`
 - **HTTP `:8000` OctoPrint 互換 API（`enable_octoprint_compat: true` 時）**: プラグインなしの標準 OrcaSlicer からそのまま送信可能
   - `GET /api/version` / `GET /api/settings` / `POST /api/files/local`
@@ -38,6 +41,13 @@ Home Assistant OS（HAOS）上で常駐し、Flashforge Adventurer 4 実機へ�
    enable_octoprint_compat: true
    enable_camera_proxy: true # false にすると :8080 カメラプロキシを無効化
    debug_logging: false # true にすると GET /api/v1/status 200 を含む全アクセスログと DEBUG ログを出力
+   history_temperature_hours: 4.0
+   history_sample_interval_seconds: 5.0
+   snapshot_enabled: true
+   snapshot_only_while_printing: true
+   snapshot_interval_seconds: 60
+   snapshot_max_count: 200
+   snapshot_dir: "/data/snapshots"
    ```
 6. **Start on boot**・**Watchdog**・**Show in sidebar（サイドバーに表示）** を有効化して起動します（**Show in sidebar** を ON にすると、HA の左サイドバーに **Adventurer 4** が追加され、クリックひとつで Web UI を開けます）。
 
@@ -80,9 +90,12 @@ ha apps update local_adventurer4_bridge
 - **OrcaSlicer プラグイン**: プラグイン設定タブで接続モードを **HA プロキシ（HTTP REST API）経由で接続する** ON にし、`http://<HAOS_IP>:8000`（IP アドレス指定推奨、および設定した場合は API Key）を入力。
 - **プラグイン無し OrcaSlicer**: Host Type `OctoPrint`、URL `http://<HAOS_IP>:8000`、API Key（設定時）。
 - **Linux CLI (`scripts/adv4_cli.py`)**:
+  `~/.config/flashforge-adv4/env`（`chmod 600`）に以下を置いておくと自動で読み込まれます（環境変数や `--proxy-url` での上書きも可能）：
   ```bash
-  export ADV4_PROXY_URL="http://<HAOS_IP>:8000"
-  export ADV4_PROXY_API_KEY="..." # 設定した場合のみ
+  ADV4_PROXY_URL=http://<HAOS_IP>:8000
+  ADV4_PROXY_API_KEY=<設定したAPIキー>
+  ```
+  ```bash
   python3 scripts/adv4_cli.py --json status
   python3 scripts/adv4_cli.py --json snapshot --led --out snapshots/check.jpg
   ```

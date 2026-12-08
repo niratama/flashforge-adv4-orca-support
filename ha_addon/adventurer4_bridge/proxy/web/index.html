@@ -278,6 +278,179 @@
       font-variant-numeric: tabular-nums;
     }
 
+    .job-meta-card {
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      gap: 12px;
+      align-items: center;
+    }
+
+    .job-meta-thumb {
+      width: 80px;
+      height: 60px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: #202020;
+      object-fit: contain;
+      flex-shrink: 0;
+    }
+
+    .job-meta-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 4px 12px;
+      font-size: 0.78rem;
+      color: var(--muted);
+      width: 100%;
+    }
+
+    .job-meta-grid strong {
+      color: var(--text);
+      font-weight: 600;
+    }
+
+    .chart-wrap {
+      position: relative;
+      width: 100%;
+      height: 240px;
+      background: #14171c;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+
+    #temp-chart {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    .chart-tooltip {
+      position: absolute;
+      pointer-events: none;
+      display: none;
+      background: rgba(18, 20, 23, 0.94);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 9px;
+      font-size: 0.75rem;
+      line-height: 1.45;
+      color: var(--text);
+      white-space: nowrap;
+      z-index: 5;
+    }
+
+    .legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-top: 10px;
+      font-size: 0.78rem;
+      color: var(--muted);
+    }
+
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .legend-line {
+      width: 16px;
+      height: 0;
+      border-top: 2px solid currentColor;
+    }
+
+    .legend-line.dashed {
+      border-top-style: dashed;
+    }
+
+    select.range-select {
+      background: #242932;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 3px 8px;
+      font-size: 0.8rem;
+    }
+
+    .snapshot-preview {
+      width: 100%;
+      height: 240px;
+      background: #0b0d10;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--muted);
+      font-size: 0.85rem;
+    }
+
+    .snapshot-preview img {
+      max-width: 100%;
+      max-height: 100%;
+      width: auto;
+      height: auto;
+      object-fit: contain;
+      display: block;
+    }
+
+    .snapshot-controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 10px;
+    }
+
+    .snapshot-controls input[type="range"] {
+      flex: 1;
+      accent-color: var(--accent);
+    }
+
+    .snapshot-meta {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-top: 6px;
+      font-size: 0.78rem;
+      color: var(--muted);
+    }
+
+    .thumb-strip {
+      display: flex;
+      gap: 6px;
+      overflow-x: auto;
+      margin-top: 10px;
+      padding-bottom: 4px;
+    }
+
+    button.thumb-item {
+      flex: 0 0 auto;
+      width: 72px;
+      height: 54px;
+      border-radius: 5px;
+      overflow: hidden;
+      border: 2px solid transparent;
+      background: #0b0d10;
+      cursor: pointer;
+      padding: 0;
+    }
+
+    button.thumb-item.active {
+      border-color: var(--accent);
+    }
+
+    .thumb-item img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+
     .controls {
       display: grid;
       grid-template-columns: 1fr 1fr;
@@ -547,9 +720,10 @@
               <span id="cam-status-text">確認中</span>
             </span>
             <button type="button" id="camera-toggle-btn" class="btn-sm" onclick="toggleCameraStream()">カメラ OFF</button>
-            <button type="button" class="btn-sm" onclick="openSnapshot(false)">撮影</button>
-            <button type="button" class="btn-sm" onclick="openSnapshot(true)">LED撮影</button>
-            <button type="button" class="btn-sm" onclick="reloadStream()">再接続</button>
+            <button type="button" id="camera-stream-retry-btn" class="btn-sm primary" onclick="returnToStream()" style="display: none;">ストリーム復帰</button>
+            <button type="button" class="btn-sm" onclick="captureSnapshot(false)">撮影</button>
+            <button type="button" class="btn-sm" onclick="captureSnapshot(true)">LED撮影</button>
+            <button type="button" class="btn-sm" onclick="reconnectCamera()">再接続</button>
           </div>
         </h2>
         <div class="camera-box">
@@ -595,6 +769,16 @@
           </div>
           <div class="file-info" id="current-file">ファイル: なし</div>
           <div class="pos-info" id="position-info">座標: X -- / Y -- / Z -- mm</div>
+          <div class="job-meta-card" id="job-meta-card" style="display: none;">
+            <img id="job-meta-thumb" class="job-meta-thumb" alt="ジョブサムネイル" />
+            <div class="job-meta-grid">
+              <div>時間: <strong id="job-meta-time">--</strong></div>
+              <div>フィラメント: <strong id="job-meta-filament">--</strong></div>
+              <div>積層: <strong id="job-meta-layer">--</strong></div>
+              <div>速度: <strong id="job-meta-speed">--</strong></div>
+              <div style="grid-column: 1 / -1;">設定温度: <strong id="job-meta-temps">--</strong></div>
+            </div>
+          </div>
         </div>
 
         <div class="controls">
@@ -629,6 +813,53 @@
         </div>
 
         <div id="action-msg" class="status-msg"></div>
+      </section>
+    </div>
+
+    <div class="sub-grid">
+      <section class="card">
+        <h2>
+          <span>温度推移グラフ</span>
+          <select id="temp-range" class="range-select" onchange="onTempRangeChange()">
+            <option value="30">直近 30分</option>
+            <option value="60">直近 1時間</option>
+            <option value="120">直近 2時間</option>
+            <option value="240" selected>直近 4時間</option>
+          </select>
+        </h2>
+        <div class="chart-wrap" id="chart-wrap">
+          <canvas id="temp-chart"></canvas>
+          <div id="chart-tooltip" class="chart-tooltip"></div>
+        </div>
+        <div class="legend">
+          <span class="legend-item" style="color: #f85149;"><span class="legend-line"></span>ヘッド実測</span>
+          <span class="legend-item" style="color: #ff9b96;"><span class="legend-line dashed"></span>ヘッド目標</span>
+          <span class="legend-item" style="color: #58a6ff;"><span class="legend-line"></span>プラットフォーム実測</span>
+          <span class="legend-item" style="color: #9bc9ff;"><span class="legend-line dashed"></span>プラットフォーム目標</span>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>
+          <span>静止画履歴</span>
+          <div class="header-actions">
+            <span id="snapshot-policy" style="font-size: 0.75rem; color: var(--muted);"></span>
+            <button type="button" class="btn-sm" onclick="fetchSnapshots(false)">更新</button>
+          </div>
+        </h2>
+        <div class="snapshot-preview" id="snapshot-preview">
+          <span>保存された静止画はありません</span>
+        </div>
+        <div class="snapshot-controls">
+          <button type="button" class="btn-sm" id="snap-prev-btn" onclick="stepSnapshot(-1)" disabled>◀</button>
+          <input type="range" id="snapshot-slider" min="0" max="0" value="0" oninput="selectSnapshotBySlider(this.value)" disabled />
+          <button type="button" class="btn-sm" id="snap-next-btn" onclick="stepSnapshot(1)" disabled>▶</button>
+        </div>
+        <div class="snapshot-meta">
+          <span id="snapshot-time">--</span>
+          <span id="snapshot-count">0 / 0</span>
+        </div>
+        <div class="thumb-strip" id="snapshot-thumbs"></div>
       </section>
     </div>
 
@@ -718,15 +949,32 @@
 
   <script>
     const STORAGE_KEY = "adv4_bridge_api_key";
+    const CAMERA_ENABLED_STORAGE_KEY = "adv4_bridge_camera_enabled";
+    const TEMP_RANGE_STORAGE_KEY = "adv4_bridge_temp_range";
+
     let currentLed = null;
-    let currentPrinting = false;
+    let currentMachineStatus = "UNKNOWN";
     let wasConnected = false;
     let statusInFlight = false;
     let pollTimer = null;
-    let cameraEnabled = true;
+    let lastCameraStatus = null;
+
+    let cameraEnabled = (() => {
+      try {
+        return localStorage.getItem(CAMERA_ENABLED_STORAGE_KEY) !== "false";
+      } catch (_) {
+        return true;
+      }
+    })();
+    let cameraMode = "idle"; // "idle" | "stream" | "snapshot" | "off"
     let camSnapshotTimer = null;
     let camSnapshotBlobUrl = null;
+    let camStreamAbort = null;
+    let camStreamBlobUrl = null;
     let camGeneration = 0;
+    let camFallbackEnteredAt = 0;
+    let camStreamRetryDelayMs = 30000;
+
     let selectedFile = null;
     let storageFiles = [];
     let selectedStoragePath = null;
@@ -766,10 +1014,18 @@
       }
     }
 
+    function clearSnapshotBlobCache() {
+      for (const url of snapshotBlobCache.values()) {
+        URL.revokeObjectURL(url);
+      }
+      snapshotBlobCache.clear();
+    }
+
     function saveApiKey() {
       const val = document.getElementById("api-key-input").value.trim();
       if (val) localStorage.setItem(STORAGE_KEY, val);
       else localStorage.removeItem(STORAGE_KEY);
+      clearSnapshotBlobCache();
       updateApiKeyButton();
       toggleApiKeyBar(false);
       refreshAll();
@@ -779,6 +1035,7 @@
     function clearApiKey() {
       localStorage.removeItem(STORAGE_KEY);
       document.getElementById("api-key-input").value = "";
+      clearSnapshotBlobCache();
       updateApiKeyButton();
       refreshAll();
       setActionMessage("API Key をクリアしました");
@@ -789,21 +1046,37 @@
     }
 
     function formatBytes(b) {
+      if (!Number.isFinite(b) || b <= 0) return "0 B";
       if (b >= 1048576) return `${(b / 1048576).toFixed(2)} MB`;
       if (b >= 1024) return `${(b / 1024).toFixed(1)} KB`;
       return `${b} B`;
     }
 
+    function formatDurationSeconds(sec) {
+      const total = Number(sec || 0);
+      if (total <= 0) return "--";
+      const h = Math.floor(total / 3600);
+      const m = Math.floor((total % 3600) / 60);
+      const s = total % 60;
+      if (h > 0) return `${h}h ${m}m`;
+      if (m > 0) return `${m}m ${s}s`;
+      return `${s}s`;
+    }
+
+    const MACHINE_STATUS_LABELS = {
+      READY: "待機中",
+      BUILDING_FROM_SD: "印刷中",
+      BUILDING_COMPLETED: "印刷完了",
+      BUILDING_PAUSED: "一時停止中",
+      PAUSED: "一時停止中",
+      PAUSE: "一時停止中",
+      DISCONNECTED: "未接続",
+      UNKNOWN: "不明",
+    };
+
     function formatMachineStatus(raw) {
-      const map = {
-        READY: "待機中",
-        BUILDING_FROM_SD: "造形中",
-        BUILDING_PAUSED: "一時停止中",
-        BUILDING_COMPLETED: "造形完了",
-        PAUSED: "一時停止中",
-        DISCONNECTED: "オフライン",
-      };
-      return map[raw] || raw || "UNKNOWN";
+      const code = raw || "UNKNOWN";
+      return MACHINE_STATUS_LABELS[code] || code;
     }
 
     async function apiFetch(path, options = {}) {
@@ -824,7 +1097,7 @@
         let data = null;
         try { data = text ? JSON.parse(text) : null; } catch (_) {}
         if (!resp.ok) {
-          throw new Error((data && data.detail) || `HTTP ${resp.status}`);
+          throw new Error((data && (data.detail || data.error)) || `HTTP ${resp.status}`);
         }
         return data;
       } catch (err) {
@@ -837,11 +1110,67 @@
       }
     }
 
-    function setCamBadge(state, label) {
+    function setCamBadge(state, label, title = "") {
       const dot = document.getElementById("cam-dot");
       const text = document.getElementById("cam-status-text");
+      const badge = document.getElementById("camera-status-badge");
       dot.className = `dot ${state}`;
       text.textContent = label;
+      if (badge) badge.title = title;
+    }
+
+    function updateStreamRetryButton() {
+      const btn = document.getElementById("camera-stream-retry-btn");
+      if (!btn) return;
+      btn.style.display = cameraEnabled && cameraMode === "snapshot" ? "" : "none";
+    }
+
+    function updateCameraToggleButton() {
+      const btn = document.getElementById("camera-toggle-btn");
+      if (btn) btn.textContent = cameraEnabled ? "カメラ OFF" : "カメラ ON";
+    }
+
+    function updateCameraStatus(cam) {
+      lastCameraStatus = cam;
+      if (!cameraEnabled) {
+        setCamBadge("", "停止", "カメラ表示はオフです");
+        return;
+      }
+      if (cameraMode === "snapshot") {
+        setCamBadge("warn", "静止画更新中 (1fps)", "ストリーム切断中のため静止画ポーリング表示中");
+        return;
+      }
+      if (!cam) {
+        return;
+      }
+
+      const viewers = Number(cam.active_clients || 0);
+      const age = cam.last_frame_age_seconds;
+      const viewerLabel = viewers > 0 ? ` (視聴:${viewers})` : "";
+      const ageLabel = age !== null && age !== undefined ? ` / 最終フレーム ${age}s前` : "";
+
+      if (cam.upstream_connected) {
+        if (age !== null && age !== undefined && age >= 10) {
+          setCamBadge("warn", `応答待ち${viewerLabel}`, `カメラ接続中${ageLabel}`);
+        } else {
+          setCamBadge("online", `受信中${viewerLabel}`, `カメラ接続中${ageLabel}`);
+        }
+      } else if (cam.last_error) {
+        setCamBadge("offline", "切断 / 再接続待ち", cam.last_error);
+      } else {
+        setCamBadge("", cam.auto_snapshot_active ? "接続準備中" : "待機中", `視聴:${viewers}${ageLabel}`);
+      }
+    }
+
+    function stopFetchStream() {
+      if (camStreamAbort) {
+        try { camStreamAbort.abort(); } catch (_) {}
+        camStreamAbort = null;
+      }
+      if (camStreamBlobUrl) {
+        URL.revokeObjectURL(camStreamBlobUrl);
+        camStreamBlobUrl = null;
+      }
     }
 
     function stopSnapshotFallback() {
@@ -855,21 +1184,117 @@
       }
     }
 
-    function startSnapshotFallback(gen) {
+    function findJpegMarker(buf, b0, b1, start = 0) {
+      for (let i = start; i < buf.length - 1; i++) {
+        if (buf[i] === b0 && buf[i + 1] === b1) return i;
+      }
+      return -1;
+    }
+
+    async function startFetchMjpegStream(gen) {
+      stopFetchStream();
+      const abort = new AbortController();
+      camStreamAbort = abort;
+      const img = document.getElementById("cam-stream");
+      const ph = document.getElementById("cam-placeholder");
+      let receivedFirstFrame = false;
+
+      try {
+        const resp = await fetch(`./api/v1/stream?_t=${Date.now()}`, {
+          headers: apiHeaders(),
+          signal: abort.signal,
+        });
+        if (resp.status === 401) {
+          toggleApiKeyBar(true);
+          throw new Error("401");
+        }
+        if (!resp.ok || !resp.body) {
+          throw new Error(`HTTP ${resp.status}`);
+        }
+        const reader = resp.body.getReader();
+        let buffer = new Uint8Array(0);
+        while (gen === camGeneration && cameraEnabled) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          if (!value || value.length === 0) continue;
+
+          const merged = new Uint8Array(buffer.length + value.length);
+          merged.set(buffer, 0);
+          merged.set(value, buffer.length);
+          buffer = merged;
+
+          while (true) {
+            const soi = findJpegMarker(buffer, 0xff, 0xd8, 0);
+            if (soi < 0) {
+              if (buffer.length > 2) buffer = buffer.slice(buffer.length - 2);
+              break;
+            }
+            if (soi > 0) buffer = buffer.slice(soi);
+            const eoi = findJpegMarker(buffer, 0xff, 0xd9, 2);
+            if (eoi < 0) {
+              if (buffer.length > 4 * 1024 * 1024) buffer = new Uint8Array(0);
+              break;
+            }
+            const frameBytes = buffer.slice(0, eoi + 2);
+            buffer = buffer.slice(eoi + 2);
+
+            const blob = new Blob([frameBytes], { type: "image/jpeg" });
+            const nextUrl = URL.createObjectURL(blob);
+            const prevUrl = camStreamBlobUrl;
+            camStreamBlobUrl = nextUrl;
+            img.onload = () => {
+              if (prevUrl) URL.revokeObjectURL(prevUrl);
+            };
+            img.onerror = null;
+            img.src = nextUrl;
+
+            if (!receivedFirstFrame) {
+              receivedFirstFrame = true;
+              camStreamRetryDelayMs = 30000;
+              cameraMode = "stream";
+              updateStreamRetryButton();
+              ph.style.display = "none";
+              if (lastCameraStatus) updateCameraStatus(lastCameraStatus);
+              else setCamBadge("online", "配信中");
+            }
+          }
+        }
+        if (gen === camGeneration && cameraEnabled) {
+          throw new Error("Stream ended");
+        }
+      } catch (err) {
+        if (err && err.name === "AbortError") return;
+        if (gen !== camGeneration || !cameraEnabled) return;
+        startSnapshotFallback(gen, !receivedFirstFrame);
+      }
+    }
+
+    function startSnapshotFallback(gen, bumpBackoff = false) {
+      stopFetchStream();
       stopSnapshotFallback();
+      cameraMode = "snapshot";
+      camFallbackEnteredAt = Date.now();
+      if (bumpBackoff) {
+        camStreamRetryDelayMs = Math.min(camStreamRetryDelayMs * 2, 120000);
+      }
+      updateStreamRetryButton();
+      setCamBadge("warn", "静止画更新中 (1fps)", "ストリーム切断中のため静止画ポーリング表示中");
+
       const img = document.getElementById("cam-stream");
       const ph = document.getElementById("cam-placeholder");
       const phMsg = document.getElementById("cam-placeholder-msg");
+      let consecutiveOk = 0;
+
       const tick = async () => {
-        if (gen !== camGeneration || !cameraEnabled) return;
+        if (gen !== camGeneration || !cameraEnabled || cameraMode !== "snapshot") return;
         try {
           const resp = await fetch(`./api/v1/snapshot?_t=${Date.now()}`, {
             headers: apiHeaders(),
           });
-          if (gen !== camGeneration || !cameraEnabled) return;
+          if (gen !== camGeneration || !cameraEnabled || cameraMode !== "snapshot") return;
           if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
           const blob = await resp.blob();
-          if (gen !== camGeneration || !cameraEnabled) return;
+          if (gen !== camGeneration || !cameraEnabled || cameraMode !== "snapshot") return;
           const nextUrl = URL.createObjectURL(blob);
           const prevUrl = camSnapshotBlobUrl;
           camSnapshotBlobUrl = nextUrl;
@@ -879,10 +1304,20 @@
           img.onerror = null;
           img.src = nextUrl;
           ph.style.display = "none";
-          setCamBadge("online", "配信中");
+          setCamBadge("warn", "静止画更新中 (1fps)", "ストリーム切断中のため静止画ポーリング表示中");
+          consecutiveOk += 1;
+
+          if (
+            consecutiveOk >= 3 &&
+            Date.now() - camFallbackEnteredAt >= camStreamRetryDelayMs
+          ) {
+            reloadStream(false);
+            return;
+          }
           camSnapshotTimer = setTimeout(tick, 1000);
         } catch (_) {
-          if (gen !== camGeneration || !cameraEnabled) return;
+          if (gen !== camGeneration || !cameraEnabled || cameraMode !== "snapshot") return;
+          consecutiveOk = 0;
           ph.style.display = "flex";
           phMsg.textContent = "カメラ映像を取得できませんでした";
           setCamBadge("offline", "未接続");
@@ -892,46 +1327,78 @@
       tick();
     }
 
-    function reloadStream() {
+    function reloadStream(resetBackoff = true) {
       if (!cameraEnabled) return;
+      if (resetBackoff) camStreamRetryDelayMs = 30000;
+      stopFetchStream();
       stopSnapshotFallback();
       const gen = ++camGeneration;
+      cameraMode = "stream";
+      updateStreamRetryButton();
+
       const img = document.getElementById("cam-stream");
       const ph = document.getElementById("cam-placeholder");
       const phMsg = document.getElementById("cam-placeholder-msg");
       ph.style.display = "flex";
       phMsg.textContent = "カメラストリーム接続中...";
       setCamBadge("warn", "接続中");
+
       if (getApiKey()) {
-        // Avoid embedding api_key in <img> URLs; use X-Api-Key header snapshot polling instead.
-        startSnapshotFallback(gen);
+        startFetchMjpegStream(gen);
         return;
       }
+
+      let loaded = false;
       img.onload = () => {
         if (gen !== camGeneration) return;
+        loaded = true;
+        camStreamRetryDelayMs = 30000;
         ph.style.display = "none";
-        setCamBadge("online", "配信中");
+        if (lastCameraStatus) updateCameraStatus(lastCameraStatus);
+        else setCamBadge("online", "配信中");
       };
       img.onerror = () => {
         if (gen !== camGeneration) return;
-        startSnapshotFallback(gen);
+        startSnapshotFallback(gen, !loaded);
       };
       img.src = `./api/v1/stream?_t=${Date.now()}`;
     }
 
-    function toggleCameraStream() {
-      cameraEnabled = !cameraEnabled;
-      const btn = document.getElementById("camera-toggle-btn");
+    function returnToStream() {
+      cameraEnabled = true;
+      try { localStorage.setItem(CAMERA_ENABLED_STORAGE_KEY, "true"); } catch (_) {}
+      updateCameraToggleButton();
+      reloadStream(true);
+    }
+
+    async function reconnectCamera() {
+      cameraEnabled = true;
+      try { localStorage.setItem(CAMERA_ENABLED_STORAGE_KEY, "true"); } catch (_) {}
+      updateCameraToggleButton();
+      try {
+        await apiFetch("./api/v1/camera/reconnect", { method: "POST" });
+      } catch (_) {}
+      reloadStream(true);
+    }
+
+    function setCameraEnabled(enabled) {
+      cameraEnabled = Boolean(enabled);
+      try {
+        localStorage.setItem(CAMERA_ENABLED_STORAGE_KEY, cameraEnabled ? "true" : "false");
+      } catch (_) {}
+      updateCameraToggleButton();
+
       const img = document.getElementById("cam-stream");
       const ph = document.getElementById("cam-placeholder");
       const phMsg = document.getElementById("cam-placeholder-msg");
       if (cameraEnabled) {
-        btn.textContent = "カメラ OFF";
-        reloadStream();
+        reloadStream(true);
       } else {
-        btn.textContent = "カメラ ON";
+        cameraMode = "off";
         camGeneration++;
+        stopFetchStream();
         stopSnapshotFallback();
+        updateStreamRetryButton();
         img.onload = null;
         img.onerror = null;
         img.removeAttribute("src");
@@ -941,34 +1408,24 @@
       }
     }
 
-    async function openSnapshot(withLed) {
-      const popup = window.open("", "_blank");
+    function toggleCameraStream() {
+      setCameraEnabled(!cameraEnabled);
+    }
+
+    async function captureSnapshot(withLed = false) {
       try {
-        const resp = await fetch(
-          `./api/v1/snapshot?with_led=${withLed ? "true" : "false"}&_t=${Date.now()}`,
-          { headers: apiHeaders() }
+        const res = await apiFetch(`./api/v1/snapshots?with_led=${withLed ? "true" : "false"}`, {
+          method: "POST",
+          timeoutMs: 15000,
+        });
+        const name = (res && res.snapshot && res.snapshot.filename) || "";
+        setActionMessage(
+          withLed ? `LED点灯で静止画を保存しました (${name})` : `静止画を保存しました (${name})`,
+          "ok"
         );
-        if (resp.status === 401) {
-          if (popup) popup.close();
-          toggleApiKeyBar(true);
-          throw new Error("API Key が必要です（401）");
-        }
-        if (!resp.ok) {
-          if (popup) popup.close();
-          throw new Error(`HTTP ${resp.status}`);
-        }
-        const blob = await resp.blob();
-        const blobUrl = URL.createObjectURL(blob);
-        if (popup) {
-          popup.opener = null;
-          popup.location.replace(blobUrl);
-        } else {
-          window.open(blobUrl, "_blank", "noopener");
-        }
-        setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+        await fetchSnapshots(true);
       } catch (err) {
-        if (popup && !popup.closed) popup.close();
-        setActionMessage(`静止画取得に失敗: ${err.message}`, "error");
+        setActionMessage(`静止画撮影に失敗: ${err.message}`, "error");
       }
     }
 
@@ -978,14 +1435,52 @@
     }
 
     function updateSafetyButtons(online) {
-      const canMove = online && !currentPrinting;
+      const isReady = online && currentMachineStatus === "READY";
+      const hint = isReady
+        ? ""
+        : `待機中 (READY) のときのみ操作できます（現在: ${formatMachineStatus(currentMachineStatus)}）`;
       for (const btn of document.querySelectorAll(".safety-btn, .jog-btn")) {
-        btn.disabled = !canMove;
+        btn.disabled = !isReady;
+        btn.title = hint;
       }
       const printBtn = document.getElementById("storage-print-btn");
       if (printBtn) {
-        printBtn.disabled = !canMove || !selectedStoragePath;
+        printBtn.disabled = !isReady || !selectedStoragePath;
+        if (!selectedStoragePath) {
+          printBtn.title = "ファイルを選択してください";
+        } else if (!isReady) {
+          printBtn.title = hint;
+        } else {
+          printBtn.title = "選択したファイルの造形を開始します";
+        }
       }
+    }
+
+    function updateJobMetadata(meta) {
+      const card = document.getElementById("job-meta-card");
+      if (!meta) {
+        card.style.display = "none";
+        return;
+      }
+      card.style.display = "flex";
+      const thumb = document.getElementById("job-meta-thumb");
+      if (meta.thumbnail_data_url) {
+        thumb.src = meta.thumbnail_data_url;
+        thumb.style.display = "block";
+      } else {
+        thumb.removeAttribute("src");
+        thumb.style.display = "none";
+      }
+      document.getElementById("job-meta-time").textContent = formatDurationSeconds(meta.print_time);
+      document.getElementById("job-meta-filament").textContent =
+        meta.filament_0_usage > 0 ? `${(meta.filament_0_usage / 1000).toFixed(2)} m` : "--";
+      document.getElementById("job-meta-layer").textContent =
+        meta.layer_height > 0 ? `${(meta.layer_height / 1000).toFixed(2)} mm` : "--";
+      document.getElementById("job-meta-speed").textContent =
+        meta.print_speed > 0 ? `${meta.print_speed} mm/s` : "--";
+      const nozzle = meta.extruder_0_temp > 0 ? `${meta.extruder_0_temp}°C` : "--";
+      const bed = meta.hotbed_temp > 0 ? `${meta.hotbed_temp}°C` : "--";
+      document.getElementById("job-meta-temps").textContent = `ノズル ${nozzle} / ベッド ${bed}`;
     }
 
     async function fetchStatus() {
@@ -998,7 +1493,7 @@
         const data = await apiFetch("./api/v1/status");
         connected = Boolean(data.connected !== false);
         dot.className = `dot ${connected ? "online" : "offline"}`;
-        text.textContent = connected ? "接続済み" : "オフライン";
+        text.textContent = connected ? "接続中" : "未接続";
 
         const nozzle = (data.temperatures && data.temperatures.nozzle) || {};
         const bed = (data.temperatures && data.temperatures.bed) || {};
@@ -1022,10 +1517,19 @@
         document.getElementById("progress-fill").style.width = `${Math.max(0, Math.min(100, pct))}%`;
 
         const rawStatus = data.machine_status || "UNKNOWN";
-        document.getElementById("machine-status").textContent = `状態: ${formatMachineStatus(rawStatus)}`;
-        document.getElementById("machine-status").title = rawStatus;
+        const awaitingConfirm = Boolean(connected && data.print_awaiting_confirmation);
+        currentMachineStatus = connected ? rawStatus : "DISCONNECTED";
+        const statusEl = document.getElementById("machine-status");
+        statusEl.textContent = awaitingConfirm
+          ? "状態: 印刷完了（確認待ち）"
+          : `状態: ${formatMachineStatus(rawStatus)}`;
+        statusEl.title = awaitingConfirm
+          ? `${rawStatus} (awaiting confirmation)`
+          : rawStatus;
+
         document.getElementById("current-file").textContent =
           `ファイル: ${data.current_file || "なし"}`;
+        updateJobMetadata(data.job_metadata);
 
         const pos = data.position;
         if (pos && pos.x !== undefined) {
@@ -1041,20 +1545,28 @@
         document.getElementById("led-btn").textContent =
           currentLed === null || currentLed === undefined ? "LED: 切替" : `LED: ${currentLed ? "ON" : "OFF"}`;
 
-        currentPrinting = Boolean(prog.is_printing) || rawStatus.includes("BUILDING");
         updateSafetyButtons(connected);
+
+        if (connected) {
+          appendTempSample(nozzle, bed);
+        }
+        if (data.camera) {
+          updateCameraStatus(data.camera);
+        }
 
         if (connected && !wasConnected) {
           fetchInfo();
           loadFiles();
-          if (cameraEnabled) reloadStream();
+          fetchTempHistory();
+          fetchSnapshots(true);
+          if (cameraEnabled) reloadStream(true);
         }
         wasConnected = connected;
       } catch (err) {
         dot.className = "dot offline";
-        text.textContent = err.message.includes("401") ? "認証が必要" : "オフライン";
-        document.getElementById("machine-status").textContent = "状態: オフライン";
-        currentPrinting = false;
+        text.textContent = err.message.includes("401") ? "認証が必要" : "未接続";
+        document.getElementById("machine-status").textContent = "状態: 未接続";
+        currentMachineStatus = "DISCONNECTED";
         updateSafetyButtons(false);
         if (wasConnected) {
           document.getElementById("storage-list").innerHTML = '<div class="storage-empty">プリンターがオフラインです</div>';
@@ -1120,6 +1632,339 @@
       const delta = step * dir;
       const feedrate = axis === "Z" ? 600 : 3000;
       sendControl("move", { axis, delta, feedrate }, `${axis}軸を ${delta > 0 ? "+" : ""}${delta}mm 移動しました`);
+    }
+
+    // --- Temperature History Chart ---
+    let tempSamples = [];
+    let chartHoverX = null;
+
+    function restoreTempRange() {
+      const sel = document.getElementById("temp-range");
+      if (!sel) return;
+      try {
+        const saved = localStorage.getItem(TEMP_RANGE_STORAGE_KEY);
+        if (saved && Array.from(sel.options).some((o) => o.value === saved)) {
+          sel.value = saved;
+        }
+      } catch (_) {}
+    }
+
+    function onTempRangeChange() {
+      const sel = document.getElementById("temp-range");
+      if (sel) {
+        try { localStorage.setItem(TEMP_RANGE_STORAGE_KEY, sel.value); } catch (_) {}
+      }
+      drawTempChart();
+    }
+
+    function appendTempSample(nozzle, bed) {
+      if (nozzle.actual === null && bed.actual === null) return;
+      const now = Date.now();
+      const last = tempSamples[tempSamples.length - 1];
+      if (!last || now - last.ts >= 4500) {
+        tempSamples.push({
+          ts: now,
+          nozzle_actual: nozzle.actual,
+          nozzle_target: nozzle.target,
+          bed_actual: bed.actual,
+          bed_target: bed.target,
+        });
+        const cutoff = now - 4 * 3600 * 1000;
+        while (tempSamples.length > 0 && tempSamples[0].ts < cutoff) {
+          tempSamples.shift();
+        }
+        drawTempChart();
+      }
+    }
+
+    async function fetchTempHistory() {
+      try {
+        const data = await apiFetch("./api/v1/history/temperature");
+        if (data && Array.isArray(data.samples)) {
+          tempSamples = data.samples;
+          drawTempChart();
+        }
+      } catch (_) {}
+    }
+
+    function fmtClock(ms) {
+      const d = new Date(ms);
+      return d.toTimeString().slice(0, 5);
+    }
+
+    function drawTempChart() {
+      const canvas = document.getElementById("temp-chart");
+      const wrap = document.getElementById("chart-wrap");
+      if (!canvas || !wrap) return;
+      const dpr = window.devicePixelRatio || 1;
+      const w = wrap.clientWidth;
+      const h = wrap.clientHeight;
+      if (w <= 0 || h <= 0) return;
+
+      canvas.width = Math.floor(w * dpr);
+      canvas.height = Math.floor(h * dpr);
+      const ctx = canvas.getContext("2d");
+      ctx.scale(dpr, dpr);
+      ctx.clearRect(0, 0, w, h);
+
+      const rangeMin = Number(document.getElementById("temp-range").value || 240);
+      const now = Date.now();
+      const minTs = now - rangeMin * 60 * 1000;
+      const visible = tempSamples.filter((s) => s.ts >= minTs);
+
+      const pad = { top: 14, right: 14, bottom: 26, left: 42 };
+      const plotW = w - pad.left - pad.right;
+      const plotH = h - pad.top - pad.bottom;
+
+      let maxTemp = 80;
+      for (const s of visible) {
+        for (const k of ["nozzle_actual", "nozzle_target", "bed_actual", "bed_target"]) {
+          if (typeof s[k] === "number" && s[k] > maxTemp) maxTemp = s[k];
+        }
+      }
+      maxTemp = Math.ceil((maxTemp + 15) / 20) * 20;
+
+      ctx.strokeStyle = "#252a33";
+      ctx.fillStyle = "#8b949e";
+      ctx.font = "11px sans-serif";
+      ctx.lineWidth = 1;
+      const ySteps = 4;
+      for (let i = 0; i <= ySteps; i++) {
+        const val = (maxTemp / ySteps) * i;
+        const y = pad.top + plotH - (val / maxTemp) * plotH;
+        ctx.beginPath();
+        ctx.moveTo(pad.left, y);
+        ctx.lineTo(pad.left + plotW, y);
+        ctx.stroke();
+        ctx.textAlign = "right";
+        ctx.textBaseline = "middle";
+        ctx.fillText(`${Math.round(val)}°`, pad.left - 6, y);
+      }
+
+      ctx.textAlign = "center";
+      ctx.textBaseline = "top";
+      const xTicks = 4;
+      for (let i = 0; i <= xTicks; i++) {
+        const t = minTs + ((now - minTs) * i) / xTicks;
+        const x = pad.left + (plotW * i) / xTicks;
+        ctx.fillText(fmtClock(t), x, pad.top + plotH + 6);
+      }
+
+      if (visible.length === 0) {
+        ctx.fillStyle = "#8b949e";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText("データ収集中...", pad.left + plotW / 2, pad.top + plotH / 2);
+        return;
+      }
+
+      const toX = (ts) => pad.left + ((ts - minTs) / Math.max(1, now - minTs)) * plotW;
+      const toY = (val) => pad.top + plotH - (Math.max(0, val) / maxTemp) * plotH;
+
+      const series = [
+        { key: "nozzle_target", color: "#ff9b96", dashed: true },
+        { key: "bed_target", color: "#9bc9ff", dashed: true },
+        { key: "nozzle_actual", color: "#f85149", dashed: false },
+        { key: "bed_actual", color: "#58a6ff", dashed: false },
+      ];
+
+      for (const ser of series) {
+        ctx.save();
+        ctx.strokeStyle = ser.color;
+        ctx.lineWidth = ser.dashed ? 1.5 : 2;
+        ctx.setLineDash(ser.dashed ? [4, 4] : []);
+        ctx.beginPath();
+        let started = false;
+        for (const s of visible) {
+          const val = s[ser.key];
+          if (typeof val !== "number") {
+            started = false;
+            continue;
+          }
+          const x = toX(s.ts);
+          const y = toY(val);
+          if (!started) {
+            ctx.moveTo(x, y);
+            started = true;
+          } else {
+            ctx.lineTo(x, y);
+          }
+        }
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      const tooltip = document.getElementById("chart-tooltip");
+      if (chartHoverX !== null && chartHoverX >= pad.left && chartHoverX <= pad.left + plotW) {
+        const hoverTs = minTs + ((chartHoverX - pad.left) / plotW) * (now - minTs);
+        let nearest = visible[0];
+        let bestDist = Math.abs(nearest.ts - hoverTs);
+        for (const s of visible) {
+          const d = Math.abs(s.ts - hoverTs);
+          if (d < bestDist) {
+            bestDist = d;
+            nearest = s;
+          }
+        }
+        const nx = toX(nearest.ts);
+        ctx.save();
+        ctx.strokeStyle = "rgba(230, 237, 243, 0.35)";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(nx, pad.top);
+        ctx.lineTo(nx, pad.top + plotH);
+        ctx.stroke();
+        ctx.restore();
+
+        tooltip.style.display = "block";
+        const timeDiv = document.createElement("div");
+        const timeStrong = document.createElement("strong");
+        timeStrong.textContent = fmtClock(nearest.ts);
+        timeDiv.appendChild(timeStrong);
+        const nozzleDiv = document.createElement("div");
+        nozzleDiv.textContent = `ヘッド: ${fmtTemp(nearest.nozzle_actual)}°C / ${fmtTemp(nearest.nozzle_target)}°C`;
+        const bedDiv = document.createElement("div");
+        bedDiv.textContent = `プラットフォーム: ${fmtTemp(nearest.bed_actual)}°C / ${fmtTemp(nearest.bed_target)}°C`;
+        tooltip.replaceChildren(timeDiv, nozzleDiv, bedDiv);
+        const left = nx + 12 + tooltip.offsetWidth > w ? nx - tooltip.offsetWidth - 12 : nx + 12;
+        tooltip.style.left = `${Math.max(6, left)}px`;
+        tooltip.style.top = "10px";
+      } else {
+        tooltip.style.display = "none";
+      }
+    }
+
+    // --- Camera Snapshot History ---
+    let snapshotsChrono = [];
+    let selectedSnapIndex = -1;
+    const snapshotBlobCache = new Map();
+
+    function loadSnapshotImg(imgEl, item) {
+      if (!imgEl || !item) return;
+      if (!getApiKey()) {
+        imgEl.src = item.url;
+        return;
+      }
+      if (snapshotBlobCache.has(item.filename)) {
+        imgEl.src = snapshotBlobCache.get(item.filename);
+        return;
+      }
+      fetch(item.url, { headers: apiHeaders() })
+        .then((resp) => (resp.ok ? resp.blob() : null))
+        .then((blob) => {
+          if (!blob) return;
+          const url = URL.createObjectURL(blob);
+          snapshotBlobCache.set(item.filename, url);
+          imgEl.src = url;
+        })
+        .catch(() => {});
+    }
+
+    async function fetchSnapshots(selectLatest = false) {
+      try {
+        const data = await apiFetch("./api/v1/snapshots");
+        if (!data) return;
+
+        const policyEl = document.getElementById("snapshot-policy");
+        if (data.enabled) {
+          const mode = data.only_while_printing ? "印刷中のみ" : "常時";
+          policyEl.textContent = `自動: ${mode} ${data.interval_seconds}s`;
+        } else {
+          policyEl.textContent = "自動保存: OFF";
+        }
+
+        const list = Array.isArray(data.snapshots) ? data.snapshots : [];
+        const validNames = new Set(list.map((item) => item.filename));
+        for (const [name, blobUrl] of snapshotBlobCache.entries()) {
+          if (!validNames.has(name)) {
+            URL.revokeObjectURL(blobUrl);
+            snapshotBlobCache.delete(name);
+          }
+        }
+        const wasAtLatest = selectedSnapIndex === -1 || selectedSnapIndex === snapshotsChrono.length - 1;
+        snapshotsChrono = list.slice().reverse();
+
+        if (snapshotsChrono.length === 0) {
+          selectedSnapIndex = -1;
+        } else if (selectLatest || wasAtLatest || selectedSnapIndex >= snapshotsChrono.length) {
+          selectedSnapIndex = snapshotsChrono.length - 1;
+        }
+        renderSnapshotViewer();
+      } catch (_) {}
+    }
+
+    function renderSnapshotViewer() {
+      const preview = document.getElementById("snapshot-preview");
+      const slider = document.getElementById("snapshot-slider");
+      const prevBtn = document.getElementById("snap-prev-btn");
+      const nextBtn = document.getElementById("snap-next-btn");
+      const timeEl = document.getElementById("snapshot-time");
+      const countEl = document.getElementById("snapshot-count");
+      const thumbs = document.getElementById("snapshot-thumbs");
+
+      const total = snapshotsChrono.length;
+      if (total === 0 || selectedSnapIndex < 0) {
+        const emptySpan = document.createElement("span");
+        emptySpan.textContent = "保存された静止画はありません";
+        preview.replaceChildren(emptySpan);
+        slider.disabled = true;
+        slider.max = 0;
+        slider.value = 0;
+        prevBtn.disabled = true;
+        nextBtn.disabled = true;
+        timeEl.textContent = "--";
+        countEl.textContent = "0 / 0";
+        thumbs.replaceChildren();
+        return;
+      }
+
+      const item = snapshotsChrono[selectedSnapIndex];
+      const previewImg = document.createElement("img");
+      previewImg.alt = item.filename;
+      loadSnapshotImg(previewImg, item);
+      preview.replaceChildren(previewImg);
+
+      slider.disabled = false;
+      slider.min = 0;
+      slider.max = total - 1;
+      slider.value = selectedSnapIndex;
+      prevBtn.disabled = selectedSnapIndex <= 0;
+      nextBtn.disabled = selectedSnapIndex >= total - 1;
+      timeEl.textContent = item.label || item.filename;
+      countEl.textContent = `${selectedSnapIndex + 1} / ${total}`;
+
+      thumbs.replaceChildren();
+      for (let i = total - 1; i >= 0; i--) {
+        const s = snapshotsChrono[i];
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "thumb-item" + (i === selectedSnapIndex ? " active" : "");
+        btn.title = s.label || s.filename;
+        btn.onclick = () => {
+          selectedSnapIndex = i;
+          renderSnapshotViewer();
+        };
+        const thumbImg = document.createElement("img");
+        thumbImg.alt = s.filename;
+        thumbImg.loading = "lazy";
+        loadSnapshotImg(thumbImg, s);
+        btn.appendChild(thumbImg);
+        thumbs.appendChild(btn);
+      }
+    }
+
+    function selectSnapshotBySlider(val) {
+      selectedSnapIndex = Number(val);
+      renderSnapshotViewer();
+    }
+
+    function stepSnapshot(delta) {
+      if (snapshotsChrono.length === 0) return;
+      selectedSnapIndex = Math.max(
+        0,
+        Math.min(snapshotsChrono.length - 1, selectedSnapIndex + delta)
+      );
+      renderSnapshotViewer();
     }
 
     async function loadFiles() {
@@ -1289,9 +2134,12 @@
         if (prevConnected) {
           fetchInfo();
           loadFiles();
-          if (cameraEnabled) reloadStream();
+          fetchTempHistory();
+          fetchSnapshots(false);
+          if (cameraEnabled) reloadStream(true);
         }
       } else {
+        stopFetchStream();
         stopSnapshotFallback();
         document.getElementById("storage-list").innerHTML = '<div class="storage-empty">プリンターがオフラインです</div>';
         document.getElementById("cam-placeholder").style.display = "flex";
@@ -1300,9 +2148,30 @@
       }
     }
 
+    const chartCanvas = document.getElementById("temp-chart");
+    chartCanvas.addEventListener("mousemove", (e) => {
+      const rect = chartCanvas.getBoundingClientRect();
+      chartHoverX = e.clientX - rect.left;
+      drawTempChart();
+    });
+    chartCanvas.addEventListener("mouseleave", () => {
+      chartHoverX = null;
+      drawTempChart();
+    });
+    window.addEventListener("resize", drawTempChart);
+    if (typeof ResizeObserver !== "undefined") {
+      new ResizeObserver(drawTempChart).observe(document.getElementById("chart-wrap"));
+    }
+
+    restoreTempRange();
     updateApiKeyButton();
+    updateCameraToggleButton();
     setupUpload();
+    fetchTempHistory();
+    fetchSnapshots(true);
+    setCameraEnabled(cameraEnabled);
     refreshAll();
+    setInterval(() => fetchSnapshots(false), 15000);
   </script>
 </body>
 </html>
