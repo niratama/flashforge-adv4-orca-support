@@ -204,6 +204,51 @@ def map_simple_state(machine_status: str, move_mode: str = "") -> str:
     return "idle"
 
 
+def is_print_awaiting_confirmation(status: dict[str, Any]) -> bool:
+    """Return True when Adv4 finished printing (100% & nozzle/bed targets == 0) awaiting OK."""
+    if not status.get("connected"):
+        return False
+    machine_status = str(status.get("machine_status") or "").strip().upper()
+    if machine_status != "BUILDING_FROM_SD":
+        return False
+    progress = status.get("progress") or {}
+    pct = progress.get("percent")
+    if pct is None:
+        return False
+    try:
+        if float(pct) < 100.0:
+            return False
+    except (TypeError, ValueError):
+        return False
+    temps = status.get("temperatures") or {}
+    nozzle_target = (temps.get("nozzle") or {}).get("target")
+    bed_target = (temps.get("bed") or {}).get("target")
+    if nozzle_target is None or bed_target is None:
+        return False
+    try:
+        return float(nozzle_target) <= 0.0 and float(bed_target) <= 0.0
+    except (TypeError, ValueError):
+        return False
+
+
+def is_actively_printing(status: dict[str, Any]) -> bool:
+    """Return True when the printer is actively printing (excluding post-print confirmation wait)."""
+    if not status.get("connected"):
+        return False
+    if is_print_awaiting_confirmation(status):
+        return False
+    machine_status = str(status.get("machine_status") or "").strip().upper()
+    if machine_status == "BUILDING_FROM_SD":
+        return True
+    progress = status.get("progress") or {}
+    return bool(progress.get("is_printing")) and machine_status not in {
+        "READY",
+        "BUILDING_COMPLETED",
+        "PAUSED",
+        "PAUSE",
+    }
+
+
 def sanitize_filename(filename: str) -> str:
     """Keep only safe basename for 0:/user/<filename>."""
     base = os.path.basename(filename.strip())
@@ -663,3 +708,64 @@ def wrap_gcode_as_gx(
         default_layer_height_mm=(header.layer_height / 1000.0 if header.layer_height > 0 else 0.2),
     )
     return header.to_bytes(bmp_offset=bmp_offset, gcode_offset=gcode_offset) + bmp_bytes + gcode_bytes
+
+
+def _build_bmp_bytes(pixels: bytes) -> bytes:
+    pixel_size = len(pixels)
+    bmp_header = struct.pack(
+        "<2sIHHI", b"BM", 54 + pixel_size, 0, 0, 54
+    ) + struct.pack(
+        "<IiiHHIIiiII", 40, _THUMB_WIDTH, _THUMB_HEIGHT, 1, 24, 0, pixel_size, 0, 0, 0, 0
+    )
+    return bmp_header + pixels
+
+
+def extract_job_metadata(
+    filename: str,
+    data: bytes,
+    scan_bytes: int | None = DEFAULT_METADATA_SCAN_BYTES,
+) -> dict[str, Any]:
+    """Extract xgcode header fields and BMP thumbnail Data URL from G-code or .gx bytes."""
+    bmp_bytes: bytes | None = None
+    if data.startswith(b"xgcode 1.0") and len(data) >= 58:
+        bmp_offset, gcode_offset = struct.unpack("<II", data[16:24])
+        fields = struct.unpack("<IIIHHHHHHHHH", data[28:58])
+        header = XgcodeHeader(
+            print_time=fields[0],
+            filament_0_usage=fields[1],
+            filament_1_usage=fields[2],
+            multi_extruder_type=fields[3],
+            layer_height=fields[4],
+            reserved0=fields[5],
+            perimeter_shells=fields[6],
+            print_speed=fields[7],
+            hotbed_temp=fields[8],
+            extruder_0_temp=fields[9],
+            extruder_1_temp=fields[10],
+            reserved1=fields[11],
+        )
+        if (
+            0x3A <= bmp_offset < gcode_offset <= len(data)
+            and data[bmp_offset : bmp_offset + 2] == b"BM"
+            and (gcode_offset - bmp_offset) <= 262144
+        ):
+            bmp_bytes = data[bmp_offset:gcode_offset]
+    else:
+        text = _decode_scan_window(data, scan_bytes)
+        header = _extract_xgcode_header(text)
+        bmp_bytes = _build_bmp_bytes(_extract_bmp_pixels(text))
+
+    return {
+        "filename": filename,
+        "print_time": header.print_time,
+        "filament_0_usage": header.filament_0_usage,
+        "layer_height": header.layer_height,
+        "print_speed": header.print_speed,
+        "hotbed_temp": header.hotbed_temp,
+        "extruder_0_temp": header.extruder_0_temp,
+        "thumbnail_data_url": (
+            f"data:image/bmp;base64,{base64.b64encode(bmp_bytes).decode('ascii')}"
+            if bmp_bytes is not None
+            else None
+        ),
+    }

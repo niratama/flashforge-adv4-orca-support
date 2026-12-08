@@ -14,6 +14,8 @@ from proxy.config import Settings, settings as default_settings
 from proxy.core.protocol import (
     CHUNK_PAYLOAD_SIZE,
     build_transfer_packet,
+    extract_job_metadata,
+    is_print_awaiting_confirmation,
     map_simple_state,
     normalize_storage_path,
     parse_m105,
@@ -26,6 +28,10 @@ from proxy.core.protocol import (
 )
 
 logger = logging.getLogger("adventurer4.session")
+
+
+class PrinterNotReadyError(RuntimeError):
+    """Raised when a motion or print-start command is requested while printer is not READY."""
 
 _CACHE_INVALIDATING_PREFIXES = (
     "~M23",
@@ -61,6 +67,7 @@ class PrinterSession:
         self._cache_timestamp: float = 0.0
         self._last_connect_error: str | None = None
         self._last_connect_error_ts: float = 0.0
+        self._last_job_metadata: dict[str, Any] | None = None
 
     @property
     def cfg(self) -> Settings:
@@ -194,6 +201,25 @@ class PrinterSession:
         raw = await self.execute_command("~M115", timeout=5.0)
         return parse_m115(raw)
 
+    def _matching_job_metadata(self, current_file: Any) -> dict[str, Any] | None:
+        meta = self._last_job_metadata
+        if not meta or not isinstance(current_file, str) or not current_file.strip():
+            return None
+        current_name = current_file.strip().replace("\\", "/").rsplit("/", 1)[-1]
+        if current_name == meta.get("filename"):
+            return meta
+        return None
+
+    async def ensure_ready_for_motion(self) -> None:
+        """Verify printer MachineStatus is strictly READY before motion/print-start commands."""
+        raw = await self.execute_command("~M119", timeout=5.0)
+        st = parse_m119(raw)
+        machine_status = str(st.get("machine_status") or "").strip().upper()
+        if machine_status != "READY":
+            raise PrinterNotReadyError(
+                f"Motion commands are only allowed when READY (current: {machine_status or 'UNKNOWN'})"
+            )
+
     async def get_unified_status(self) -> dict[str, Any]:
         """Fetch full printer status with short TTL caching."""
         now = time.monotonic()
@@ -233,6 +259,7 @@ class PrinterSession:
                 "temperatures": temps,
                 "progress": prog,
                 "position": position,
+                "job_metadata": self._matching_job_metadata(st["current_file"]),
                 # Flat convenience fields compatible with legacy doc schema
                 "state": map_simple_state(machine_status, move_mode),
                 "nozzle_temp": temps["nozzle"]["actual"],
@@ -241,6 +268,11 @@ class PrinterSession:
                 "bed_target": temps["bed"]["target"],
                 "progress_percent": prog["percent"],
             }
+            awaiting_confirm = is_print_awaiting_confirmation(data)
+            data["print_awaiting_confirmation"] = awaiting_confirm
+            if awaiting_confirm:
+                prog["is_printing"] = False
+                data["state"] = "completed"
             self._cached_status = data
             self._cache_timestamp = time.monotonic()
             return dict(data)
@@ -409,6 +441,11 @@ class PrinterSession:
             except Exception:
                 await self._force_close()
                 raise
+
+        try:
+            self._last_job_metadata = extract_job_metadata(safe_name, gx_data)
+        except Exception as exc:
+            logger.debug("Failed to extract job metadata for %s: %s", safe_name, exc)
 
         return {
             "status": "success",

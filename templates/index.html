@@ -704,12 +704,14 @@
               <span id="cam-status-text">確認中</span>
             </span>
             <button type="button" id="camera-toggle-btn" class="btn-sm" onclick="toggleCameraStream()">カメラ OFF</button>
-            <button type="button" class="btn-sm" onclick="captureSnapshot()">撮影</button>
+            <button type="button" id="camera-stream-retry-btn" class="btn-sm primary" onclick="returnToStream()" style="display: none;">ストリーム復帰</button>
+            <button type="button" class="btn-sm" onclick="captureSnapshot(false)">撮影</button>
+            <button type="button" class="btn-sm" onclick="captureSnapshot(true)">LED撮影</button>
             <button type="button" class="btn-sm" onclick="reconnectCamera()">再接続</button>
           </div>
         </h2>
         <div class="camera-box">
-          <img id="camera-img" alt="Adventurer 4 Camera Stream" onerror="onCameraError()" onload="onCameraLoad()" />
+          <img id="camera-img" alt="Adventurer 4 Camera Stream" />
           <div id="camera-fallback" class="camera-fallback">
             <div id="camera-fallback-msg">カメラ映像を取得できませんでした</div>
             <div style="font-size: 0.8rem;">URL: <code>{{ camera_url }}</code></div>
@@ -774,12 +776,12 @@
         <div class="tune-panel">
           <div class="tune-row">
             <label for="nozzle-input">ヘッド目標温度 (°C)</label>
-            <input id="nozzle-input" class="tune-input" type="number" min="0" max="300" step="1" placeholder="220" />
+            <input id="nozzle-input" class="tune-input" type="number" min="0" max="265" step="1" placeholder="220" />
             <button type="button" class="btn-sm" onclick="applyNozzleTemp()">設定</button>
           </div>
           <div class="tune-row">
             <label for="bed-input">プラットフォーム目標温度 (°C)</label>
-            <input id="bed-input" class="tune-input" type="number" min="0" max="120" step="1" placeholder="60" />
+            <input id="bed-input" class="tune-input" type="number" min="0" max="110" step="1" placeholder="60" />
             <button type="button" class="btn-sm" onclick="applyBedTemp()">設定</button>
           </div>
           <div class="tune-row">
@@ -803,7 +805,7 @@
       <section class="card">
         <h2>
           <span>温度推移グラフ</span>
-          <select id="temp-range" class="range-select" onchange="drawTempChart()">
+          <select id="temp-range" class="range-select" onchange="onTempRangeChange()">
             <option value="30">直近 30分</option>
             <option value="60">直近 1時間</option>
             <option value="120">直近 2時間</option>
@@ -958,6 +960,7 @@
         "POST:/api/printer/emergency_stop": "printer.emergency_stop",
         "GET:/api/printer/position": "printer.position",
         "POST:/api/camera/reconnect": "camera.reconnect",
+        "GET:/api/camera/snapshot": "camera.snapshot.latest",
         "GET:/api/camera/snapshots": "camera.snapshots.list",
         "POST:/api/camera/snapshots": "camera.snapshots.capture",
         "GET:/api/camera/snapshots/data": "camera.snapshots.get",
@@ -1054,6 +1057,10 @@
         return `${HTTP_BASE_URL}/api/camera/stream?_t=${Date.now()}`;
       }
 
+      function cameraSnapshotUrl() {
+        return `${HTTP_BASE_URL}/api/camera/snapshot?_t=${Date.now()}`;
+      }
+
       const snapshotDataCache = new Map();
 
       function snapshotUrl(rawUrl) {
@@ -1085,10 +1092,11 @@
           .catch(() => {});
       }
 
-      return { request, cameraStreamUrl, snapshotUrl, loadSnapshotImage, isOrcaMode: hasOrca };
+      return { request, cameraStreamUrl, cameraSnapshotUrl, snapshotUrl, loadSnapshotImage, isOrcaMode: hasOrca };
     })();
 
     const CAMERA_ENABLED_STORAGE_KEY = "ff_bridge_camera_enabled";
+    const TEMP_RANGE_STORAGE_KEY = "ff_bridge_temp_range";
     let cameraEnabled = (() => {
       try {
         return localStorage.getItem(CAMERA_ENABLED_STORAGE_KEY) !== "false";
@@ -1096,11 +1104,245 @@
         return true;
       }
     })();
+    let cameraMode = "idle"; // "idle" | "stream" | "snapshot" | "off"
+    let camSnapshotTimer = null;
+    let camSnapshotBlobUrl = null;
+    let camStreamAbort = null;
+    let camStreamBlobUrl = null;
+    let camGeneration = 0;
+    let camFallbackEnteredAt = 0;
+    let camStreamRetryDelayMs = 30000;
+    let lastCameraStatus = null;
+    let statusInFlight = false;
+    let statusPollTimer = null;
 
     function updateCameraToggleButton() {
       const btn = document.getElementById("camera-toggle-btn");
       if (!btn) return;
       btn.textContent = cameraEnabled ? "カメラ OFF" : "カメラ ON";
+    }
+
+    function updateStreamRetryButton() {
+      const btn = document.getElementById("camera-stream-retry-btn");
+      if (!btn) return;
+      btn.style.display = cameraEnabled && cameraMode === "snapshot" ? "" : "none";
+    }
+
+    function stopFetchStream() {
+      if (camStreamAbort) {
+        try { camStreamAbort.abort(); } catch (_) {}
+        camStreamAbort = null;
+      }
+      if (camStreamBlobUrl) {
+        URL.revokeObjectURL(camStreamBlobUrl);
+        camStreamBlobUrl = null;
+      }
+    }
+
+    function stopSnapshotFallback() {
+      if (camSnapshotTimer) {
+        clearTimeout(camSnapshotTimer);
+        camSnapshotTimer = null;
+      }
+      if (camSnapshotBlobUrl) {
+        URL.revokeObjectURL(camSnapshotBlobUrl);
+        camSnapshotBlobUrl = null;
+      }
+    }
+
+    function findJpegMarker(buf, b0, b1, start = 0) {
+      for (let i = start; i < buf.length - 1; i++) {
+        if (buf[i] === b0 && buf[i + 1] === b1) return i;
+      }
+      return -1;
+    }
+
+    async function startFetchMjpegStream(gen) {
+      stopFetchStream();
+      const abort = new AbortController();
+      camStreamAbort = abort;
+      const img = document.getElementById("camera-img");
+      const fallback = document.getElementById("camera-fallback");
+      let receivedFirstFrame = false;
+
+      try {
+        const headers = {};
+        const apiKey = getStoredApiKey();
+        if (apiKey) headers["X-Api-Key"] = apiKey;
+        const resp = await fetch(BridgeTransport.cameraStreamUrl(), {
+          headers,
+          signal: abort.signal,
+        });
+        if (!resp.ok || !resp.body) {
+          throw new Error(`HTTP ${resp.status}`);
+        }
+        const reader = resp.body.getReader();
+        let buffer = new Uint8Array(0);
+        while (gen === camGeneration && cameraEnabled) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          if (!value || value.length === 0) continue;
+
+          const merged = new Uint8Array(buffer.length + value.length);
+          merged.set(buffer, 0);
+          merged.set(value, buffer.length);
+          buffer = merged;
+
+          while (true) {
+            const soi = findJpegMarker(buffer, 0xff, 0xd8, 0);
+            if (soi < 0) {
+              if (buffer.length > 2) buffer = buffer.slice(buffer.length - 2);
+              break;
+            }
+            if (soi > 0) buffer = buffer.slice(soi);
+            const eoi = findJpegMarker(buffer, 0xff, 0xd9, 2);
+            if (eoi < 0) {
+              if (buffer.length > 4 * 1024 * 1024) buffer = new Uint8Array(0);
+              break;
+            }
+            const frameBytes = buffer.slice(0, eoi + 2);
+            buffer = buffer.slice(eoi + 2);
+
+            const blob = new Blob([frameBytes], { type: "image/jpeg" });
+            const nextUrl = URL.createObjectURL(blob);
+            const prevUrl = camStreamBlobUrl;
+            camStreamBlobUrl = nextUrl;
+            img.onload = () => {
+              if (prevUrl) URL.revokeObjectURL(prevUrl);
+            };
+            img.onerror = null;
+            img.src = nextUrl;
+
+            if (!receivedFirstFrame) {
+              receivedFirstFrame = true;
+              camStreamRetryDelayMs = 30000;
+              cameraMode = "stream";
+              updateStreamRetryButton();
+              img.style.display = "block";
+              fallback.style.display = "none";
+              updateCameraStatus(lastCameraStatus);
+            }
+          }
+        }
+        if (gen === camGeneration && cameraEnabled) {
+          throw new Error("Stream ended");
+        }
+      } catch (err) {
+        if (err && err.name === "AbortError") return;
+        if (gen !== camGeneration || !cameraEnabled) return;
+        startSnapshotFallback(gen, !receivedFirstFrame);
+      }
+    }
+
+    function startSnapshotFallback(gen, bumpBackoff = false) {
+      stopFetchStream();
+      stopSnapshotFallback();
+      cameraMode = "snapshot";
+      camFallbackEnteredAt = Date.now();
+      if (bumpBackoff) {
+        camStreamRetryDelayMs = Math.min(camStreamRetryDelayMs * 2, 120000);
+      }
+      updateStreamRetryButton();
+      updateCameraStatus(lastCameraStatus);
+
+      const img = document.getElementById("camera-img");
+      const fallback = document.getElementById("camera-fallback");
+      const fallbackMsg = document.getElementById("camera-fallback-msg");
+      let consecutiveOk = 0;
+
+      const tick = async () => {
+        if (gen !== camGeneration || !cameraEnabled || cameraMode !== "snapshot") return;
+        try {
+          if (BridgeTransport.isOrcaMode() && !HTTP_BASE_URL) {
+            const res = await BridgeTransport.request("GET", "/api/camera/snapshot");
+            if (gen !== camGeneration || !cameraEnabled || cameraMode !== "snapshot") return;
+            if (!res.ok || !res.data || !res.data.data_url) {
+              throw new Error((res.data && res.data.error) || `HTTP ${res.status}`);
+            }
+            img.onload = null;
+            img.onerror = null;
+            img.src = res.data.data_url;
+          } else {
+            const headers = {};
+            const apiKey = getStoredApiKey();
+            if (apiKey) headers["X-Api-Key"] = apiKey;
+            const resp = await fetch(BridgeTransport.cameraSnapshotUrl(), { headers });
+            if (gen !== camGeneration || !cameraEnabled || cameraMode !== "snapshot") return;
+            if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+            const blob = await resp.blob();
+            if (gen !== camGeneration || !cameraEnabled || cameraMode !== "snapshot") return;
+            const nextUrl = URL.createObjectURL(blob);
+            const prevUrl = camSnapshotBlobUrl;
+            camSnapshotBlobUrl = nextUrl;
+            img.onload = () => {
+              if (prevUrl) URL.revokeObjectURL(prevUrl);
+            };
+            img.onerror = null;
+            img.src = nextUrl;
+          }
+          img.style.display = "block";
+          fallback.style.display = "none";
+          consecutiveOk += 1;
+
+          if (
+            consecutiveOk >= 3 &&
+            Date.now() - camFallbackEnteredAt >= camStreamRetryDelayMs
+          ) {
+            startCameraStream(false);
+            return;
+          }
+          camSnapshotTimer = setTimeout(tick, 1000);
+        } catch (_) {
+          if (gen !== camGeneration || !cameraEnabled || cameraMode !== "snapshot") return;
+          consecutiveOk = 0;
+          img.style.display = "none";
+          if (fallbackMsg) fallbackMsg.textContent = "カメラ映像を取得できませんでした";
+          fallback.style.display = "flex";
+          camSnapshotTimer = setTimeout(tick, 3000);
+        }
+      };
+      tick();
+    }
+
+    function startCameraStream(resetBackoff = true) {
+      if (!cameraEnabled) return;
+      if (resetBackoff) camStreamRetryDelayMs = 30000;
+      if (cameraRetryTimer) {
+        clearTimeout(cameraRetryTimer);
+        cameraRetryTimer = null;
+      }
+      stopFetchStream();
+      stopSnapshotFallback();
+      const gen = ++camGeneration;
+      cameraMode = "stream";
+      updateStreamRetryButton();
+
+      const img = document.getElementById("camera-img");
+      const fallback = document.getElementById("camera-fallback");
+      const fallbackMsg = document.getElementById("camera-fallback-msg");
+      if (fallbackMsg) fallbackMsg.textContent = "カメラ映像を取得できませんでした";
+
+      if (!BridgeTransport.isOrcaMode() && getStoredApiKey()) {
+        startFetchMjpegStream(gen);
+        return;
+      }
+
+      let loaded = false;
+      img.onload = () => {
+        if (gen !== camGeneration || !cameraEnabled) return;
+        loaded = true;
+        camStreamRetryDelayMs = 30000;
+        img.style.display = "block";
+        fallback.style.display = "none";
+        updateCameraStatus(lastCameraStatus);
+      };
+      img.onerror = () => {
+        if (gen !== camGeneration || !cameraEnabled) return;
+        startSnapshotFallback(gen, !loaded);
+      };
+      fallback.style.display = "none";
+      img.style.display = "block";
+      img.src = BridgeTransport.cameraStreamUrl();
     }
 
     function setCameraEnabled(enabled) {
@@ -1119,15 +1361,20 @@
       const fallback = document.getElementById("camera-fallback");
       const fallbackMsg = document.getElementById("camera-fallback-msg");
       if (!cameraEnabled) {
+        cameraMode = "off";
+        camGeneration++;
+        stopFetchStream();
+        stopSnapshotFallback();
+        updateStreamRetryButton();
+        img.onload = null;
+        img.onerror = null;
         img.style.display = "none";
         img.removeAttribute("src");
         if (fallbackMsg) fallbackMsg.textContent = "カメラ表示を停止しています";
         fallback.style.display = "flex";
+        updateCameraStatus(lastCameraStatus);
       } else {
-        if (fallbackMsg) fallbackMsg.textContent = "カメラ映像を取得できませんでした";
-        fallback.style.display = "none";
-        img.style.display = "block";
-        img.src = BridgeTransport.cameraStreamUrl();
+        startCameraStream(true);
       }
     }
 
@@ -1135,39 +1382,11 @@
       setCameraEnabled(!cameraEnabled);
     }
 
-    function onCameraError() {
-      if (!cameraEnabled) return;
-      const fallbackMsg = document.getElementById("camera-fallback-msg");
-      if (fallbackMsg) fallbackMsg.textContent = "カメラ映像を取得できませんでした";
-      document.getElementById("camera-img").style.display = "none";
-      document.getElementById("camera-fallback").style.display = "flex";
-      if (!cameraRetryTimer) {
-        cameraRetryTimer = setTimeout(() => {
-          cameraRetryTimer = null;
-          if (!cameraEnabled) return;
-          const img = document.getElementById("camera-img");
-          img.style.display = "block";
-          document.getElementById("camera-fallback").style.display = "none";
-          img.src = BridgeTransport.cameraStreamUrl();
-        }, 3000);
-      }
-    }
-
-    function onCameraLoad() {
-      if (!cameraEnabled) return;
-      if (cameraRetryTimer) {
-        clearTimeout(cameraRetryTimer);
-        cameraRetryTimer = null;
-      }
-      document.getElementById("camera-img").style.display = "block";
-      document.getElementById("camera-fallback").style.display = "none";
+    function returnToStream() {
+      setCameraEnabled(true);
     }
 
     async function reconnectCamera() {
-      if (cameraRetryTimer) {
-        clearTimeout(cameraRetryTimer);
-        cameraRetryTimer = null;
-      }
       cameraEnabled = true;
       try {
         localStorage.setItem(CAMERA_ENABLED_STORAGE_KEY, "true");
@@ -1176,22 +1395,23 @@
       try {
         await BridgeTransport.request("POST", "/api/camera/reconnect");
       } catch (_) {}
-      const img = document.getElementById("camera-img");
-      const fallbackMsg = document.getElementById("camera-fallback-msg");
-      if (fallbackMsg) fallbackMsg.textContent = "カメラ映像を取得できませんでした";
-      img.style.display = "block";
-      document.getElementById("camera-fallback").style.display = "none";
-      img.src = BridgeTransport.cameraStreamUrl();
+      startCameraStream(true);
     }
 
-    async function captureSnapshot() {
+    async function captureSnapshot(withLed = false) {
       try {
-        const res = await BridgeTransport.request("POST", "/api/camera/snapshots");
+        const body = withLed ? { with_led: true } : {};
+        const res = await BridgeTransport.request("POST", "/api/camera/snapshots", body);
         const data = res.data;
         if (!res.ok || data.ok === false) {
           throw new Error(data.error || "撮影に失敗しました");
         }
-        setActionMessage(`静止画を保存しました (${data.snapshot.filename})`, false);
+        setActionMessage(
+          withLed
+            ? `LED点灯で静止画を保存しました (${data.snapshot.filename})`
+            : `静止画を保存しました (${data.snapshot.filename})`,
+          false
+        );
         await fetchSnapshots(true);
       } catch (err) {
         setActionMessage(err.message, true);
@@ -1320,15 +1540,24 @@
       return MACHINE_STATUS_LABELS[code] || code;
     }
 
+    function scheduleNextStatusPoll(connected) {
+      if (statusPollTimer) clearTimeout(statusPollTimer);
+      statusPollTimer = setTimeout(() => { fetchStatus(); }, connected ? 3000 : 5000);
+    }
+
     async function fetchStatus() {
+      if (statusInFlight) return;
+      statusInFlight = true;
       const dot = document.getElementById("conn-dot");
       const connText = document.getElementById("conn-text");
+      let connected = false;
 
       try {
         const res = await BridgeTransport.request("GET", "/api/printer/status");
         const data = res.data;
+        connected = Boolean(data.connected);
 
-        if (data.connected) {
+        if (connected) {
           dot.className = "dot online";
           connText.textContent = "接続中";
         } else {
@@ -1390,6 +1619,9 @@
         dot.className = "dot offline";
         connText.textContent = "サーバー通信エラー";
         updateCameraStatus(null);
+      } finally {
+        statusInFlight = false;
+        scheduleNextStatusPoll(connected);
       }
     }
 
@@ -1439,9 +1671,22 @@
     }
 
     function updateCameraStatus(cam) {
+      lastCameraStatus = cam;
       const dot = document.getElementById("cam-dot");
       const text = document.getElementById("cam-status-text");
       const badge = document.getElementById("camera-status-badge");
+      if (!cameraEnabled) {
+        dot.className = "dot";
+        text.textContent = "停止";
+        badge.title = "カメラ表示を停止しています";
+        return;
+      }
+      if (cameraMode === "snapshot") {
+        dot.className = "dot warn";
+        text.textContent = "静止画更新中 (1fps)";
+        badge.title = "ストリーム切断中のため静止画ポーリング表示中";
+        return;
+      }
       if (!cam) {
         dot.className = "dot";
         text.textContent = "不明";
@@ -1477,6 +1722,25 @@
     // --- Temperature History Chart ---
     let tempSamples = [];
     let chartHoverX = null;
+
+    function restoreTempRange() {
+      const sel = document.getElementById("temp-range");
+      if (!sel) return;
+      try {
+        const saved = localStorage.getItem(TEMP_RANGE_STORAGE_KEY);
+        if (saved && Array.from(sel.options).some((o) => o.value === saved)) {
+          sel.value = saved;
+        }
+      } catch (_) {}
+    }
+
+    function onTempRangeChange() {
+      const sel = document.getElementById("temp-range");
+      if (sel) {
+        try { localStorage.setItem(TEMP_RANGE_STORAGE_KEY, sel.value); } catch (_) {}
+      }
+      drawTempChart();
+    }
 
     function appendTempSample(nozzle, bed) {
       if (nozzle.actual === null && bed.actual === null) return;
@@ -1972,13 +2236,13 @@
       if (apiBtn) apiBtn.style.display = "none";
       if (apiBar) apiBar.style.display = "none";
     }
+    restoreTempRange();
     setCameraEnabled(cameraEnabled);
     updateApiKeyButton();
     fetchTempHistory();
     fetchSnapshots(true);
     fetchStatus();
     fetchStorageFiles();
-    setInterval(fetchStatus, 2500);
     setInterval(() => fetchSnapshots(false), 15000);
   </script>
 </body>

@@ -236,6 +236,17 @@ def create_app(
             mimetype="multipart/x-mixed-replace; boundary=frame",
         )
 
+    @app.get("/api/camera/snapshot")
+    def camera_snapshot_latest():
+        frame = controller.get_latest_camera_frame(wait_timeout=2.5)
+        if not frame:
+            return jsonify({"ok": False, "error": "Camera frame unavailable"}), 503
+        return Response(
+            frame,
+            mimetype="image/jpeg",
+            headers={"Cache-Control": "no-store"},
+        )
+
     @app.post("/api/camera/reconnect")
     def camera_reconnect():
         return jsonify(controller.reconnect_camera())
@@ -246,7 +257,13 @@ def create_app(
 
     @app.post("/api/camera/snapshots")
     def camera_snapshots_capture():
-        status_code, data = controller.capture_snapshot()
+        with_led = parse_bool_flag(request.args.get("with_led"))
+        payload, err = _parse_optional_json()
+        if err is not None:
+            return err
+        if payload and "with_led" in payload:
+            with_led = bool(payload.get("with_led"))
+        status_code, data = controller.capture_snapshot(with_led=with_led)
         return jsonify(data), status_code
 
     @app.get("/api/camera/snapshots/<filename>")

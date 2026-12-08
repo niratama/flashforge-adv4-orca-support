@@ -278,5 +278,114 @@ class TestHACameraProxy(unittest.IsolatedAsyncioTestCase):
             self.assertIn(b"\xff\xd8mock-jpeg-8080\xff\xd9", chunk)
 
 
+class TestHASyncedFeatures(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        self.mock = MockAdventurer4Printer()
+        self.printer_port = await self.mock.start()
+        self.cfg = Settings(
+            printer_ip="127.0.0.1",
+            printer_tcp_port=self.printer_port,
+            session_idle_timeout=5.0,
+            status_cache_ttl=0.0,
+            proxy_tcp_port=0,
+            proxy_camera_port=0,
+            api_key="secret-key",
+            transfer_mode="raw",
+        )
+        self.session = PrinterSession(cfg=self.cfg)
+        self.camera = CameraStreamManager(cfg=self.cfg)
+        self.camera._latest_jpeg = b"\xff\xd8mock-jpeg-data\xff\xd9"
+
+    async def asyncTearDown(self) -> None:
+        await self.session.close()
+        await self.mock.stop()
+
+    async def test_awaiting_confirmation_and_job_metadata_and_ready_guard(self) -> None:
+        from proxy.core.session import PrinterNotReadyError
+
+        await self.session.transfer_file(
+            "part.gcode",
+            b"; estimated printing time (normal mode) = 1h 5m\n"
+            b"; filament used [mm] = 2500.0\n"
+            b"; layer_height = 0.2\n"
+            b"M104 S215\nM140 S60\nG28\n",
+            auto_start=True,
+        )
+
+        # Simulate print finished at 100% with nozzle/bed targets at 0, awaiting OK on printer
+        self.mock.machine_status = "BUILDING_FROM_SD"
+        self.mock.current_file = "part.gx"
+        self.mock.nozzle_target = 0.0
+        self.mock.bed_target = 0.0
+        self.mock.bytes_printed = 1000
+        self.mock.bytes_total = 1000
+
+        status = await self.session.get_unified_status()
+        self.assertTrue(status["print_awaiting_confirmation"])
+        self.assertFalse(status["progress"]["is_printing"])
+        self.assertEqual(status["state"], "completed")
+        self.assertIsNotNone(status["job_metadata"])
+        self.assertEqual(status["job_metadata"]["filename"], "part.gx")
+        self.assertEqual(status["job_metadata"]["print_time"], 3900)
+
+        # READY guard rejects motion while machine_status != READY
+        with self.assertRaises(PrinterNotReadyError):
+            await self.session.ensure_ready_for_motion()
+
+        self.mock.machine_status = "READY"
+        await self.session.ensure_ready_for_motion()
+
+    async def test_history_snapshots_and_camera_status(self) -> None:
+        import tempfile
+        from proxy.core.history import SnapshotManager, TemperatureHistory
+
+        hist = TemperatureHistory(retention_hours=1.0, sample_interval_seconds=1.0)
+        recorded = hist.record(
+            {
+                "connected": True,
+                "temperatures": {
+                    "nozzle": {"actual": 210.0, "target": 215.0},
+                    "bed": {"actual": 60.0, "target": 60.0},
+                },
+            },
+            now=1000.0,
+        )
+        self.assertTrue(recorded)
+        payload = hist.to_payload(now=1005.0)
+        self.assertEqual(len(payload["samples"]), 1)
+        self.assertEqual(payload["samples"][0]["nozzle_actual"], 210.0)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            mgr = SnapshotManager(snapshot_dir=Path(tmpdir), max_count=2)
+            s1 = mgr.save_frame(b"\xff\xd8one\xff\xd9", timestamp=1000.0)
+            s2 = mgr.save_frame(b"\xff\xd8two\xff\xd9", timestamp=1001.0)
+            s3 = mgr.save_frame(b"\xff\xd8three\xff\xd9", timestamp=1002.0)
+            listed = mgr.list_snapshots()
+            self.assertEqual(len(listed), 2)
+            self.assertEqual(listed[0]["filename"], s3["filename"])
+            self.assertIsNone(mgr.get_snapshot_path("../escape.jpg"))
+            self.assertIsNone(mgr.get_snapshot_path(s1["filename"]))
+            self.assertIsNotNone(mgr.get_snapshot_path(s2["filename"]))
+
+        cam_status = self.camera.get_status()
+        self.assertTrue(cam_status["has_frame"])
+        self.assertEqual(cam_status["active_clients"], 0)
+
+    def test_web_ui_includes_synced_features(self) -> None:
+        html = (ADDON_ROOT / "proxy" / "web" / "index.html").read_text(encoding="utf-8")
+        for token in (
+            "印刷完了（確認待ち）",
+            "temp-chart",
+            "snapshot-preview",
+            "adv4_bridge_temp_range",
+            "adv4_bridge_camera_enabled",
+            "camera-stream-retry-btn",
+            "startFetchMjpegStream",
+            "captureSnapshot(true)",
+            "job-meta-card",
+        ):
+            self.assertIn(token, html)
+
+
 if __name__ == "__main__":
     unittest.main()

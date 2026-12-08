@@ -564,15 +564,24 @@ class CameraRelay:
             )
             self._thread.start()
 
-    def get_latest_frame(self, wait_timeout: float = 0.0) -> bytes | None:
+    def get_latest_frame(
+        self,
+        wait_timeout: float = 0.0,
+        *,
+        require_new: bool = False,
+    ) -> bytes | None:
         """Return the latest JPEG frame, optionally waiting up to wait_timeout seconds."""
         deadline = time.monotonic() + wait_timeout
         with self._cond:
-            if self._latest_frame is not None and (time.time() - self._latest_frame_at) < 5.0:
+            if (
+                not require_new
+                and self._latest_frame is not None
+                and (time.time() - self._latest_frame_at) < 5.0
+            ):
                 return self._latest_frame
 
             if wait_timeout <= 0:
-                return self._latest_frame
+                return None if require_new else self._latest_frame
 
             self._last_demand_at = time.monotonic()
             self._ensure_thread_locked()

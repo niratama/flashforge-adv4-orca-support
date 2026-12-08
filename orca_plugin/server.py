@@ -218,6 +218,17 @@ def _make_handler(
                     pass
                 return
 
+            if path == "/api/camera/snapshot":
+                frame = controller.get_latest_camera_frame(wait_timeout=2.5)
+                if not frame:
+                    self._send_json(
+                        HTTPStatus.SERVICE_UNAVAILABLE,
+                        {"ok": False, "error": "Camera frame unavailable"},
+                    )
+                    return
+                self._send_bytes(HTTPStatus.OK, "image/jpeg", frame)
+                return
+
             if path == "/api/camera/snapshots":
                 self._send_json(HTTPStatus.OK, controller.list_snapshots())
                 return
@@ -341,7 +352,17 @@ def _make_handler(
                 return
 
             if path == "/api/camera/snapshots":
-                self._send_json(*controller.capture_snapshot())
+                query = parse_qs(urlparse(self.path).query)
+                with_led = parse_bool_flag((query.get("with_led") or [""])[0])
+                if body:
+                    try:
+                        payload = self._read_json_body(body)
+                    except (json.JSONDecodeError, ValueError) as exc:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+                        return
+                    if "with_led" in payload:
+                        with_led = bool(payload.get("with_led"))
+                self._send_json(*controller.capture_snapshot(with_led=with_led))
                 return
 
             self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Not found: {path}"})
@@ -464,6 +485,24 @@ def _make_camera_relay_handler(controller: BridgeController) -> type[BaseHTTPReq
                         self.wfile.flush()
                 except (BrokenPipeError, ConnectionResetError, OSError):
                     pass
+                return
+
+            if path == "/api/camera/snapshot":
+                frame = controller.get_latest_camera_frame(wait_timeout=2.5)
+                if not frame:
+                    body = b'{"ok":false,"error":"Camera frame unavailable"}'
+                    self.send_response(HTTPStatus.SERVICE_UNAVAILABLE)
+                    self.send_header("Content-Type", "application/json; charset=utf-8")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "image/jpeg")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(frame)))
+                self.end_headers()
+                self.wfile.write(frame)
                 return
 
             if path.startswith("/api/camera/snapshots/"):

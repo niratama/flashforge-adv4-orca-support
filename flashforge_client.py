@@ -1013,14 +1013,14 @@ class FlashforgeClient:
 
     def set_nozzle_temp(self, temp: int) -> str:
         target = int(temp)
-        if not 0 <= target <= 300:
-            raise ValueError("Nozzle temperature must be between 0 and 300")
+        if not 0 <= target <= 265:
+            raise ValueError("Nozzle temperature must be between 0 and 265")
         return self.send_command(f"~M104 S{target} T0")
 
     def set_bed_temp(self, temp: int) -> str:
         target = int(temp)
-        if not 0 <= target <= 120:
-            raise ValueError("Bed temperature must be between 0 and 120")
+        if not 0 <= target <= 110:
+            raise ValueError("Bed temperature must be between 0 and 110")
         return self.send_command(f"~M140 S{target}")
 
     def set_print_speed(self, percent: int) -> str:
