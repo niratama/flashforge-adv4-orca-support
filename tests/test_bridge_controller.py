@@ -400,6 +400,15 @@ class TestBridgeController(unittest.TestCase):
             self.assertTrue(res_proxy["ok"])
             proxy_ctrl.client.get_snapshot.assert_called_once()
 
+            # String "false" must NOT trigger LED capture
+            proxy_ctrl.client.get_snapshot.reset_mock()
+            proxy_ctrl.camera_relay.get_latest_frame = MagicMock(return_value=b"\xff\xd8PLAIN\xff\xd9")
+            res_false = proxy_ctrl.handle_message(
+                {"id": 33, "action": "camera.snapshots.capture", "payload": {"with_led": "false"}}
+            )
+            self.assertTrue(res_false["ok"])
+            proxy_ctrl.client.get_snapshot.assert_not_called()
+
     def test_flashforge_client_temperature_limits_265_and_110(self) -> None:
         client = FlashforgeClient(host="127.0.0.1", port=8899)
         with self.assertRaises(ValueError):

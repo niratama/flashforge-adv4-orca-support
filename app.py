@@ -153,7 +153,7 @@ def create_app(
         if err is not None:
             return err
         assert payload is not None
-        status_code, data = controller.set_led(bool(payload.get("on", True)))
+        status_code, data = controller.set_led(parse_bool_flag(payload.get("on"), default=True))
         return jsonify(data), status_code
 
     @app.post("/api/printer/temperature/nozzle")
@@ -194,7 +194,9 @@ def create_app(
         if err is not None:
             return err
         assert payload is not None
-        status_code, data = controller.set_steppers(bool(payload.get("enabled", False)))
+        status_code, data = controller.set_steppers(
+            parse_bool_flag(payload.get("enabled"), default=False)
+        )
         return jsonify(data), status_code
 
     @app.post("/api/printer/emergency_stop")
@@ -262,7 +264,7 @@ def create_app(
         if err is not None:
             return err
         if payload and "with_led" in payload:
-            with_led = bool(payload.get("with_led"))
+            with_led = parse_bool_flag(payload.get("with_led"), default=False)
         status_code, data = controller.capture_snapshot(with_led=with_led)
         return jsonify(data), status_code
 

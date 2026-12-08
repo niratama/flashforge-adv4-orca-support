@@ -325,7 +325,9 @@ def _make_handler(
                     return
 
                 if path == "/api/printer/led":
-                    self._send_json(*controller.set_led(bool(payload.get("on", True))))
+                    self._send_json(
+                        *controller.set_led(parse_bool_flag(payload.get("on"), default=True))
+                    )
                 elif path == "/api/printer/temperature/nozzle":
                     self._send_json(*controller.set_nozzle_temp(payload.get("target")))
                 elif path == "/api/printer/temperature/bed":
@@ -333,7 +335,11 @@ def _make_handler(
                 elif path == "/api/printer/speed":
                     self._send_json(*controller.set_print_speed(payload.get("percent")))
                 elif path == "/api/printer/steppers":
-                    self._send_json(*controller.set_steppers(bool(payload.get("enabled", False))))
+                    self._send_json(
+                        *controller.set_steppers(
+                            parse_bool_flag(payload.get("enabled"), default=False)
+                        )
+                    )
                 else:
                     target = str(payload.get("filename") or payload.get("path") or "")
                     self._send_json(*controller.start_printer_file(target))
@@ -375,7 +381,7 @@ def _make_handler(
                         self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
                         return
                     if "with_led" in payload:
-                        with_led = bool(payload.get("with_led"))
+                        with_led = parse_bool_flag(payload.get("with_led"), default=False)
                 self._send_json(*controller.capture_snapshot(with_led=with_led))
                 return
 

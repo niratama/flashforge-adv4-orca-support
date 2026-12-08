@@ -86,11 +86,17 @@ def _find_config_path(roots: tuple[Path, ...]) -> Path:
     return roots[0] / "config.json"
 
 
-def parse_bool_flag(value: str | None) -> bool:
-    """Parse common truthy query/form string flags."""
+def parse_bool_flag(value: Any, default: bool = False) -> bool:
+    """Parse JSON booleans, numbers, or common truthy query/form string flags."""
     if value is None:
-        return False
-    return value.strip().lower() in {"1", "true", "yes", "on"}
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on"}
+    return bool(value)
 
 
 def validate_camera_url(url: str) -> str:
@@ -714,7 +720,7 @@ class BridgeController:
         if action == "printer.cancel":
             return self.cancel_print()
         if action == "printer.led":
-            return self.set_led(bool(payload.get("on", True)))
+            return self.set_led(parse_bool_flag(payload.get("on"), default=True))
         if action == "printer.temperature.nozzle":
             return self.set_nozzle_temp(payload.get("target"))
         if action == "printer.temperature.bed":
@@ -722,7 +728,7 @@ class BridgeController:
         if action == "printer.speed":
             return self.set_print_speed(payload.get("percent"))
         if action == "printer.steppers":
-            return self.set_steppers(bool(payload.get("enabled", False)))
+            return self.set_steppers(parse_bool_flag(payload.get("enabled"), default=False))
         if action == "printer.emergency_stop":
             return self.emergency_stop()
         if action == "printer.position":
@@ -734,7 +740,9 @@ class BridgeController:
         if action == "camera.snapshots.list":
             return 200, self.list_snapshots()
         if action == "camera.snapshots.capture":
-            return self.capture_snapshot(with_led=bool(payload.get("with_led", False)))
+            return self.capture_snapshot(
+                with_led=parse_bool_flag(payload.get("with_led"), default=False)
+            )
         if action == "camera.snapshots.get":
             return self.get_snapshot_data_url(str(payload.get("filename") or ""))
         if action == "printer.files.list":

@@ -42,11 +42,13 @@ class StartFileRequest(BaseModel):
     path: str
 
 
-def _parse_bool_flag(value: Any) -> bool:
+def _parse_bool_flag(value: Any, default: bool = False) -> bool:
+    if value is None:
+        return default
     if isinstance(value, bool):
         return value
-    if value is None:
-        return False
+    if isinstance(value, (int, float)):
+        return value != 0
     return str(value).strip().lower() in {"1", "true", "yes", "on"}
 
 
@@ -190,7 +192,9 @@ def create_api_router(
         with_led: bool = Query(default=False),
         payload: dict[str, Any] | None = Body(default=None),
     ) -> dict[str, Any]:
-        use_led = with_led or bool((payload or {}).get("with_led", False))
+        use_led = with_led
+        if payload and "with_led" in payload:
+            use_led = _parse_bool_flag(payload.get("with_led"), default=False)
         if use_led:
             try:
                 frame = await session.capture_with_led(camera.get_latest_frame)
