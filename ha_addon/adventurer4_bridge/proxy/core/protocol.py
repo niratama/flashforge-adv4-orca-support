@@ -683,6 +683,97 @@ def inject_flashforge_layer_comments(
     return gcode_bytes
 
 
+_G92_CMD_RE = re.compile(rb"^\s*G92\b", re.IGNORECASE)
+_E_PARAM_RE = re.compile(rb"(?<=\s)E([-+]?(?:\d+\.?\d*|\.\d+))", re.IGNORECASE)
+_MOVE_CMD_RE = re.compile(rb"^\s*G0?[0123]\b", re.IGNORECASE)
+_M82_CMD_RE = re.compile(rb"^\s*M82\b", re.IGNORECASE)
+_M83_CMD_RE = re.compile(rb"^\s*M83\b", re.IGNORECASE)
+
+
+def fold_g92_extrusion_resets(gcode_bytes: bytes) -> bytes:
+    """Fold ``G92 E<val>`` resets into cumulative absolute E values for Adventurer 4."""
+    if b"G92" not in gcode_bytes and b"g92" not in gcode_bytes:
+        return gcode_bytes
+
+    lines = gcode_bytes.splitlines(keepends=True)
+    out_lines: list[bytes] = []
+    offset_e = 0.0
+    cur_e = 0.0
+    relative_e = False
+    folded_count = 0
+
+    for line in lines:
+        if line.endswith(b"\r\n"):
+            body, eol = line[:-2], b"\r\n"
+        elif line.endswith(b"\n"):
+            body, eol = line[:-1], b"\n"
+        else:
+            body, eol = line, b""
+
+        semi = body.find(b";")
+        if semi >= 0:
+            code_part = body[:semi]
+            comment_part = body[semi:]
+        else:
+            code_part = body
+            comment_part = b""
+
+        if not code_part or code_part.isspace():
+            out_lines.append(line)
+            continue
+
+        if _M83_CMD_RE.match(code_part):
+            relative_e = True
+            out_lines.append(line)
+            continue
+        if _M82_CMD_RE.match(code_part):
+            relative_e = False
+            out_lines.append(line)
+            continue
+
+        if _G92_CMD_RE.match(code_part):
+            m_e = _E_PARAM_RE.search(code_part)
+            if m_e:
+                val = float(m_e.group(1).decode("ascii"))
+                offset_e = cur_e - val
+                folded_count += 1
+                stripped = _E_PARAM_RE.sub(b"", code_part, count=1).strip()
+                if stripped.upper() == b"G92":
+                    out_lines.append(b"; folded: " + body + eol)
+                else:
+                    out_lines.append(stripped + (b" " + comment_part if comment_part else b"") + eol)
+                continue
+            out_lines.append(line)
+            continue
+
+        if _MOVE_CMD_RE.match(code_part):
+            m_e = _E_PARAM_RE.search(code_part)
+            if m_e:
+                val = float(m_e.group(1).decode("ascii"))
+                if relative_e:
+                    cur_e += val
+                    out_lines.append(line)
+                else:
+                    new_e = offset_e + val
+                    cur_e = new_e
+                    if offset_e != 0.0:
+                        new_code = _E_PARAM_RE.sub(
+                            f"E{new_e:.5f}".encode("ascii"),
+                            code_part,
+                            count=1,
+                        )
+                        out_lines.append(new_code + comment_part + eol)
+                    else:
+                        out_lines.append(line)
+                continue
+
+        out_lines.append(line)
+
+    if folded_count == 0:
+        return gcode_bytes
+    return b"".join(out_lines)
+
+
 def wrap_gcode_as_gx(
     gcode_bytes: bytes,
     metadata_scan_bytes: int | None = DEFAULT_METADATA_SCAN_BYTES,
@@ -707,6 +798,7 @@ def wrap_gcode_as_gx(
         gcode_bytes,
         default_layer_height_mm=(header.layer_height / 1000.0 if header.layer_height > 0 else 0.2),
     )
+    gcode_bytes = fold_g92_extrusion_resets(gcode_bytes)
     return header.to_bytes(bmp_offset=bmp_offset, gcode_offset=gcode_offset) + bmp_bytes + gcode_bytes
 
 

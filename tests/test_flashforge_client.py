@@ -466,6 +466,42 @@ class TestFlashforgeClient(unittest.TestCase):
         self.assertEqual(prog["layer_current"], 12)
         self.assertEqual(prog["layer_total"], 50)
 
+    def test_wrap_gcode_as_gx_folds_g92_extrusion_resets_cumulatively(self) -> None:
+        orca_gcode = (
+            b"M82\n"
+            b"G92 E0\n"
+            b"G1 X50 Y-95 E12 F900\n"
+            b"G1 X-70 Y-94.2 E22 F900\n"
+            b"G92 E0\n"
+            b"G1 E-4 F1500\n"
+            b"G92 E0\n"
+            b"G1 E4 F1200\n"
+            b"G1 X10 Y10 E50.5\n"
+            b"G1 E46.5 F1500\n"
+            b"G92 E0\n"
+            b"G1 E4 F1200\n"
+            b"G1 X20 Y20 E10\n"
+            b"G92 X0 E0 ; multi-axis\n"
+            b"G1 X25 Y25 E2\n"
+        )
+        gx = FlashforgeClient.wrap_gcode_as_gx(orca_gcode)
+        body = gx[struct.unpack_from("<I", gx, 0x14)[0] :]
+        self.assertNotIn(b"\nG92 E0\n", body)
+        self.assertIn(b"; folded: G92 E0\n", body)
+        self.assertIn(b"G1 E18.00000 F1500\n", body)
+        self.assertIn(b"G1 E22.00000 F1200\n", body)
+        self.assertIn(b"G1 X10 Y10 E68.50000\n", body)
+        self.assertIn(b"G1 E64.50000 F1500\n", body)
+        self.assertIn(b"G1 E68.50000 F1200\n", body)
+        self.assertIn(b"G1 X20 Y20 E74.50000\n", body)
+        self.assertIn(b"G92 X0 ; multi-axis\n", body)
+        self.assertIn(b"G1 X25 Y25 E76.50000\n", body)
+
+        # Idempotent when wrapped again
+        gx2 = FlashforgeClient.wrap_gcode_as_gx(body)
+        body2 = gx2[struct.unpack_from("<I", gx2, 0x14)[0] :]
+        self.assertEqual(body2, body)
+
 
 if __name__ == "__main__":
     unittest.main()
