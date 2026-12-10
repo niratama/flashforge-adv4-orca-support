@@ -105,7 +105,7 @@ def create_app(
 
     fastapi_app = FastAPI(
         title="Adventurer 4 Bridge Gateway",
-        version="0.4.1",
+        version="0.4.2",
         lifespan=lifespan,
     )
     fastapi_app.state.temp_history = temp_history
