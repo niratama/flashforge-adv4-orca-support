@@ -43,6 +43,9 @@ Linux 版 OrcaSlicer CLI（`orca-slicer`）と `scripts/adv4_cli.py`（HA プロ
   - 終了時 `E-3`＋予熱中の垂れによる空洞を確実に埋め、1 層目（スカート／ブリム最外周）の出だし抜けを防止。
 - **9 点ベッドレベリングテストモデルの追加**（`scripts/adv4_cli.py test-model --kind bed-level`）:
   - 220×200 mm ベッド内の 3×3 グリッド（25×25×0.2 mm × 9 点、全体 175×155 mm）を生成可能に。
+- **`G92 E<val>` の累積絶対 E 値への自動正規化**（`flashforge_client.py` / `ha_addon/adventurer4_bridge/proxy/core/protocol.py`）:
+  - 9 点テストの実機検証で、Adventurer 4 ファームウェアが印刷途中の `G92 E0` を期待通り処理できず、次パッチ移動時に約 41 mm の異常逆回転（異音＋前半空打ち）が発生する現象を特定。
+  - `wrap_gcode_as_gx()` 内で `G92 E<val>` を FlashPrint 5 互換の累積絶対 E 値へ自動畳み込み（`fold_g92_extrusion_resets()`）するよう修正し、生の OrcaSlicer G-code で 9 点すべて正常造形できることを実機確認。
 
 ---
 
