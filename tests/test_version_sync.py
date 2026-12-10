@@ -36,6 +36,26 @@ class TestVersionSync(unittest.TestCase):
 
             with self.assertRaises(ValueError):
                 bump_versions("not-a-version", root=tmp_root)
+            with self.assertRaises(ValueError):
+                bump_versions("1.2.3-alpha+001", root=tmp_root)
+
+    def test_temperature_bounds_match_between_root_and_ha_addon(self) -> None:
+        import sys
+
+        from bridge_services import TEMP_MAX_C as svc_max, TEMP_MIN_C as svc_min
+        from flashforge_client import TEMP_MAX_C as root_max, TEMP_MIN_C as root_min
+
+        self.assertEqual((svc_min, svc_max), (root_min, root_max))
+
+        addon_root = str(repo_root() / "ha_addon" / "adventurer4_bridge")
+        sys.path.insert(0, addon_root)
+        try:
+            from proxy.core.protocol import TEMP_MAX_C as ha_max, TEMP_MIN_C as ha_min
+
+            self.assertEqual((ha_min, ha_max), (root_min, root_max))
+        finally:
+            if sys.path and sys.path[0] == addon_root:
+                sys.path.pop(0)
 
 
 if __name__ == "__main__":

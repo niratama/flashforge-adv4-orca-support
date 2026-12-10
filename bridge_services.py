@@ -5,7 +5,6 @@ from __future__ import annotations
 import base64
 import http.client
 import logging
-import math
 import os
 import re
 import subprocess
@@ -20,28 +19,9 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 from urllib.parse import urlparse
 
+from flashforge_client import TEMP_MAX_C, TEMP_MIN_C, sanitize_temperature
+
 logger = logging.getLogger(__name__)
-
-TEMP_MIN_C = 0.0
-TEMP_MAX_C = 350.0
-
-
-def sanitize_temperature(
-    value: Any,
-    *,
-    min_c: float = TEMP_MIN_C,
-    max_c: float = TEMP_MAX_C,
-) -> float | None:
-    """Return value as float if within [min_c, max_c], else None."""
-    if value is None or isinstance(value, bool):
-        return None
-    try:
-        num = float(value)
-    except (TypeError, ValueError):
-        return None
-    if not math.isfinite(num) or num < min_c or num > max_c:
-        return None
-    return num
 
 JPEG_SOI = b"\xff\xd8"
 JPEG_EOI = b"\xff\xd9"

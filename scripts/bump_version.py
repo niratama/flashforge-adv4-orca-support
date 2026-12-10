@@ -14,7 +14,7 @@ from pathlib import Path
 import re
 import sys
 
-SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$")
+SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+$")
 
 
 @dataclass(frozen=True)
