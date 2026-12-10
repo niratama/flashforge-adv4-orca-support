@@ -401,8 +401,121 @@ class TestHASyncedFeatures(unittest.IsolatedAsyncioTestCase):
             "startFetchMjpegStream",
             "captureSnapshot(true)",
             "job-meta-card",
+            "if (open && !wasOpen)",
+            "sanitizeTempSample",
+            "TEMP_MAX_C = 350",
+            "STREAM_STALL_TIMEOUT_MS",
+            "SNAPSHOT_FETCH_TIMEOUT_MS",
         ):
             self.assertIn(token, html)
+
+    def test_parse_m105_and_history_reject_out_of_range_temperatures(self) -> None:
+        from proxy.core.history import TemperatureHistory
+        from proxy.core.protocol import parse_m105
+
+        bad = parse_m105("CMD M105 Received.\r\nT0:0/0 B:0/1675435\r\nok\r\n")
+        self.assertEqual(
+            bad,
+            {"nozzle": {"actual": None, "target": None}, "bed": {"actual": None, "target": None}},
+        )
+
+        over = parse_m105("CMD M105 Received.\r\nT0:350.1/210 B:60/60\r\nok\r\n")
+        self.assertIsNone(over["nozzle"]["actual"])
+        self.assertIsNone(over["bed"]["actual"])
+
+        boundary = parse_m105("CMD M105 Received.\r\nT0:0/350 B:350/0\r\nok\r\n")
+        self.assertEqual(boundary["nozzle"], {"actual": 0.0, "target": 350.0})
+        self.assertEqual(boundary["bed"], {"actual": 350.0, "target": 0.0})
+
+        hist = TemperatureHistory(retention_hours=1.0, sample_interval_seconds=1.0)
+        self.assertFalse(
+            hist.record(
+                {
+                    "connected": True,
+                    "temperatures": {
+                        "nozzle": {"actual": 0.0, "target": 0.0},
+                        "bed": {"actual": 0.0, "target": 1675435.0},
+                    },
+                },
+                now=1000.0,
+            )
+        )
+        self.assertEqual(hist.get_samples(now=1001.0), [])
+
+    async def test_camera_stream_manager_reconnects_on_read_timeout(self) -> None:
+        import asyncio
+        import sys
+        import types
+        from unittest.mock import patch
+        from proxy.core.camera import CameraStreamManager
+
+        attempts = 0
+        captured_timeouts: list[dict[str, float]] = []
+
+        class _FakeTimeout:
+            def __init__(self, **kwargs: float) -> None:
+                captured_timeouts.append(kwargs)
+
+        class _FakeResponse:
+            status_code = 200
+
+            def __init__(self, attempt_num: int) -> None:
+                self._attempt = attempt_num
+
+            async def __aenter__(self) -> "_FakeResponse":
+                return self
+
+            async def __aexit__(self, *args: object) -> None:
+                return None
+
+            async def aiter_bytes(self):  # type: ignore[no-untyped-def]
+                if self._attempt == 1:
+                    await asyncio.sleep(5.0)
+                else:
+                    yield b"\xff\xd8RECOVERED\xff\xd9"
+                    await asyncio.sleep(0.5)
+
+        class _FakeAsyncClient:
+            def __init__(self, timeout: object = None) -> None:
+                self.timeout = timeout
+
+            async def __aenter__(self) -> "_FakeAsyncClient":
+                return self
+
+            async def __aexit__(self, *args: object) -> None:
+                return None
+
+            def stream(self, method: str, url: str) -> _FakeResponse:
+                nonlocal attempts
+                del method, url
+                attempts += 1
+                return _FakeResponse(attempts)
+
+        fake_httpx = types.SimpleNamespace(
+            Timeout=_FakeTimeout,
+            AsyncClient=_FakeAsyncClient,
+        )
+
+        cam_cfg = Settings(printer_cam_url="http://127.0.0.1:8080/?action=stream")
+        cam = CameraStreamManager(
+            cam_cfg, connect_timeout=1.0, read_timeout=1.0, frame_stall_timeout=1.0
+        )
+        with patch.dict(sys.modules, {"httpx": fake_httpx}):
+            cam.start()
+            try:
+                deadline = asyncio.get_running_loop().time() + 4.5
+                while asyncio.get_running_loop().time() < deadline:
+                    if cam.get_latest_frame() == b"\xff\xd8RECOVERED\xff\xd9":
+                        break
+                    await asyncio.sleep(0.05)
+                self.assertGreaterEqual(attempts, 2)
+                self.assertEqual(cam.get_latest_frame(), b"\xff\xd8RECOVERED\xff\xd9")
+                self.assertTrue(captured_timeouts)
+                self.assertEqual(captured_timeouts[0]["read"], 1.0)
+                self.assertEqual(captured_timeouts[0]["connect"], 1.0)
+            finally:
+                cam.stop()
+                await asyncio.sleep(0.05)
 
 
 if __name__ == "__main__":

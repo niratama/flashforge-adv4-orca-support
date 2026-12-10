@@ -114,6 +114,9 @@ class _MockHAProxyHandler(BaseHTTPRequestHandler):
         body = self.rfile.read(length) if length > 0 else b""
         self.requests_log.append(("POST", self.path, dict(self.headers), body))
 
+        if self.path == "/api/v1/camera/reconnect":
+            self._send_json(200, {"ok": True})
+            return
         if self.path == "/api/v1/print":
             self._send_json(
                 200,
@@ -237,6 +240,16 @@ class TestProxyClientIntegration(unittest.TestCase):
             status = ctrl.get_printer_status()
             self.assertTrue(status["connected"])
             self.assertEqual(status["machine_status"], "READY")
+
+            reconnect_res = ctrl.reconnect_camera()
+            self.assertTrue(reconnect_res["ok"])
+            self.assertTrue(reconnect_res["proxy_reconnected"])
+            self.assertTrue(
+                any(
+                    method == "POST" and path == "/api/v1/camera/reconnect"
+                    for method, path, _, _ in _MockHAProxyHandler.requests_log
+                )
+            )
 
     def test_adv4_cli_proxy_and_direct_override(self) -> None:
         parser = adv4_cli.build_parser()

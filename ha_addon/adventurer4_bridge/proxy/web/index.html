@@ -1005,9 +1005,10 @@
 
     function toggleApiKeyBar(forceOpen = null) {
       const bar = document.getElementById("api-key-bar");
-      const open = forceOpen === null ? !bar.classList.contains("open") : Boolean(forceOpen);
+      const wasOpen = bar.classList.contains("open");
+      const open = forceOpen === null ? !wasOpen : Boolean(forceOpen);
       bar.classList.toggle("open", open);
-      if (open) {
+      if (open && !wasOpen) {
         const inp = document.getElementById("api-key-input");
         inp.value = getApiKey();
         inp.focus();
@@ -1191,6 +1192,9 @@
       return -1;
     }
 
+    const STREAM_STALL_TIMEOUT_MS = 15000;
+    const SNAPSHOT_FETCH_TIMEOUT_MS = 6000;
+
     async function startFetchMjpegStream(gen) {
       stopFetchStream();
       const abort = new AbortController();
@@ -1198,8 +1202,19 @@
       const img = document.getElementById("cam-stream");
       const ph = document.getElementById("cam-placeholder");
       let receivedFirstFrame = false;
+      let stalled = false;
+      let stallTimer = null;
+
+      const resetStallTimer = () => {
+        if (stallTimer) clearTimeout(stallTimer);
+        stallTimer = setTimeout(() => {
+          stalled = true;
+          try { abort.abort(); } catch (_) {}
+        }, STREAM_STALL_TIMEOUT_MS);
+      };
 
       try {
+        resetStallTimer();
         const resp = await fetch(`./api/v1/stream?_t=${Date.now()}`, {
           headers: apiHeaders(),
           signal: abort.signal,
@@ -1237,6 +1252,7 @@
             }
             const frameBytes = buffer.slice(0, eoi + 2);
             buffer = buffer.slice(eoi + 2);
+            resetStallTimer();
 
             const blob = new Blob([frameBytes], { type: "image/jpeg" });
             const nextUrl = URL.createObjectURL(blob);
@@ -1263,9 +1279,11 @@
           throw new Error("Stream ended");
         }
       } catch (err) {
-        if (err && err.name === "AbortError") return;
+        if (err && err.name === "AbortError" && !stalled) return;
         if (gen !== camGeneration || !cameraEnabled) return;
         startSnapshotFallback(gen, !receivedFirstFrame);
+      } finally {
+        if (stallTimer) clearTimeout(stallTimer);
       }
     }
 
@@ -1287,9 +1305,12 @@
 
       const tick = async () => {
         if (gen !== camGeneration || !cameraEnabled || cameraMode !== "snapshot") return;
+        const snapAbort = new AbortController();
+        const snapTimer = setTimeout(() => snapAbort.abort(), SNAPSHOT_FETCH_TIMEOUT_MS);
         try {
           const resp = await fetch(`./api/v1/snapshot?_t=${Date.now()}`, {
             headers: apiHeaders(),
+            signal: snapAbort.signal,
           });
           if (gen !== camGeneration || !cameraEnabled || cameraMode !== "snapshot") return;
           if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
@@ -1322,6 +1343,8 @@
           phMsg.textContent = "カメラ映像を取得できませんでした";
           setCamBadge("offline", "未接続");
           camSnapshotTimer = setTimeout(tick, 3000);
+        } finally {
+          clearTimeout(snapTimer);
         }
       };
       tick();
@@ -1657,18 +1680,43 @@
       drawTempChart();
     }
 
+    const TEMP_MIN_C = 0;
+    const TEMP_MAX_C = 350;
+
+    function sanitizeTemp(v) {
+      if (v === null || v === undefined || typeof v === "boolean") return null;
+      const num = Number(v);
+      if (!Number.isFinite(num) || num < TEMP_MIN_C || num > TEMP_MAX_C) return null;
+      return num;
+    }
+
+    function sanitizeTempSample(sample) {
+      if (!sample || typeof sample !== "object") return null;
+      const keys = ["nozzle_actual", "nozzle_target", "bed_actual", "bed_target"];
+      const out = { ts: sample.ts };
+      for (const k of keys) {
+        const raw = sample[k];
+        const val = sanitizeTemp(raw);
+        if (raw !== null && raw !== undefined && val === null) return null;
+        out[k] = val;
+      }
+      if (out.nozzle_actual === null && out.bed_actual === null) return null;
+      return out;
+    }
+
     function appendTempSample(nozzle, bed) {
-      if (nozzle.actual === null && bed.actual === null) return;
       const now = Date.now();
+      const sample = sanitizeTempSample({
+        ts: now,
+        nozzle_actual: nozzle.actual,
+        nozzle_target: nozzle.target,
+        bed_actual: bed.actual,
+        bed_target: bed.target,
+      });
+      if (!sample) return;
       const last = tempSamples[tempSamples.length - 1];
       if (!last || now - last.ts >= 4500) {
-        tempSamples.push({
-          ts: now,
-          nozzle_actual: nozzle.actual,
-          nozzle_target: nozzle.target,
-          bed_actual: bed.actual,
-          bed_target: bed.target,
-        });
+        tempSamples.push(sample);
         const cutoff = now - 4 * 3600 * 1000;
         while (tempSamples.length > 0 && tempSamples[0].ts < cutoff) {
           tempSamples.shift();
@@ -1681,7 +1729,7 @@
       try {
         const data = await apiFetch("./api/v1/history/temperature");
         if (data && Array.isArray(data.samples)) {
-          tempSamples = data.samples;
+          tempSamples = data.samples.map(sanitizeTempSample).filter(Boolean);
           drawTempChart();
         }
       } catch (_) {}
@@ -1719,7 +1767,8 @@
       let maxTemp = 80;
       for (const s of visible) {
         for (const k of ["nozzle_actual", "nozzle_target", "bed_actual", "bed_target"]) {
-          if (typeof s[k] === "number" && s[k] > maxTemp) maxTemp = s[k];
+          const v = sanitizeTemp(s[k]);
+          if (v !== null && v > maxTemp) maxTemp = v;
         }
       }
       maxTemp = Math.ceil((maxTemp + 15) / 20) * 20;

@@ -19,6 +19,8 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 from urllib.parse import urlparse
 
+from flashforge_client import TEMP_MAX_C, TEMP_MIN_C, sanitize_temperature
+
 logger = logging.getLogger(__name__)
 
 JPEG_SOI = b"\xff\xd8"
@@ -237,8 +239,21 @@ class TemperatureHistory:
         temps = status.get("temperatures") or {}
         nozzle = temps.get("nozzle") or {}
         bed = temps.get("bed") or {}
-        nozzle_actual = nozzle.get("actual")
-        bed_actual = bed.get("actual")
+        raw_values = (
+            nozzle.get("actual"),
+            nozzle.get("target"),
+            bed.get("actual"),
+            bed.get("target"),
+        )
+        nozzle_actual, nozzle_target, bed_actual, bed_target = (
+            sanitize_temperature(v) for v in raw_values
+        )
+        if any(
+            raw_v is not None and san_v is None
+            for raw_v, san_v in zip(raw_values, (nozzle_actual, nozzle_target, bed_actual, bed_target))
+        ):
+            logger.warning("Skipping temperature history sample with out-of-range value: %r", temps)
+            return False
         if nozzle_actual is None and bed_actual is None:
             return False
 
@@ -251,9 +266,9 @@ class TemperatureHistory:
                 {
                     "ts": int(ts * 1000),
                     "nozzle_actual": nozzle_actual,
-                    "nozzle_target": nozzle.get("target"),
+                    "nozzle_target": nozzle_target,
                     "bed_actual": bed_actual,
-                    "bed_target": bed.get("target"),
+                    "bed_target": bed_target,
                 }
             )
             self._last_recorded_at = ts
@@ -473,6 +488,7 @@ class CameraRelay:
         idle_grace_seconds: float = 5.0,
         connect_timeout: float = 5.0,
         headers: dict[str, str] | None = None,
+        frame_stall_timeout: float = 15.0,
     ) -> None:
         parsed = urlparse(camera_url)
         if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
@@ -481,6 +497,7 @@ class CameraRelay:
         self._opener = opener
         self.idle_grace_seconds = idle_grace_seconds
         self.connect_timeout = connect_timeout
+        self.frame_stall_timeout = max(float(connect_timeout), float(frame_stall_timeout))
         self._headers = dict(headers) if headers else None
 
         self._cond = threading.Condition()
@@ -663,6 +680,7 @@ class CameraRelay:
                     self._upstream_connected = True
                     self._last_error = None
                 buf = bytearray()
+                last_frame_mono = time.monotonic()
                 while True:
                     with self._cond:
                         if self._stopped or self._reconnect_requested or not self._has_demand_locked():
@@ -687,7 +705,12 @@ class CameraRelay:
                             break
                         frame = bytes(buf[: end + 2])
                         del buf[: end + 2]
+                        last_frame_mono = time.monotonic()
                         self._publish_frame(frame)
+                    if (time.monotonic() - last_frame_mono) > self.frame_stall_timeout:
+                        raise TimeoutError(
+                            f"Camera relay frame stalled for >{self.frame_stall_timeout:.1f}s"
+                        )
             except PermissionError as exc:
                 with self._cond:
                     self._last_error = f"Permission denied for camera URL: {exc}"

@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 from dataclasses import dataclass
 import logging
+import math
 import os
 import re
 import socket
@@ -15,6 +16,27 @@ import zlib
 from typing import Any
 
 logger = logging.getLogger(__name__)
+
+TEMP_MIN_C = 0.0
+TEMP_MAX_C = 350.0
+
+
+def sanitize_temperature(
+    value: Any,
+    *,
+    min_c: float = TEMP_MIN_C,
+    max_c: float = TEMP_MAX_C,
+) -> float | None:
+    """Return value as float if within [min_c, max_c], else None."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(num) or num < min_c or num > max_c:
+        return None
+    return num
 
 DEFAULT_METADATA_SCAN_BYTES = 131072  # 128 KiB head + 128 KiB tail
 _U16_MAX = 0xFFFF
@@ -963,17 +985,48 @@ class FlashforgeClient:
     @staticmethod
     def parse_temperatures(raw: str) -> dict[str, dict[str, float | None]]:
         """Parse ~M105 response into nozzle and bed actual/target temperatures."""
-        nozzle_match = re.search(r"T0:\s*([\d.]+)\s*/\s*([\d.]+)", raw)
-        bed_match = re.search(r"B:\s*([\d.]+)\s*/\s*([\d.]+)", raw)
+        nozzle_match = re.search(
+            r"(?<!\w)T0:\s*([0-9]+(?:\.[0-9]+)?)\s*/\s*([0-9]+(?:\.[0-9]+)?)", raw
+        )
+        bed_match = re.search(
+            r"(?<!\w)B:\s*([0-9]+(?:\.[0-9]+)?)\s*/\s*([0-9]+(?:\.[0-9]+)?)", raw
+        )
+        raw_nozzle_actual = nozzle_match.group(1) if nozzle_match else None
+        raw_nozzle_target = nozzle_match.group(2) if nozzle_match else None
+        raw_bed_actual = bed_match.group(1) if bed_match else None
+        raw_bed_target = bed_match.group(2) if bed_match else None
+
+        nozzle_actual = sanitize_temperature(raw_nozzle_actual)
+        nozzle_target = sanitize_temperature(raw_nozzle_target)
+        bed_actual = sanitize_temperature(raw_bed_actual)
+        bed_target = sanitize_temperature(raw_bed_target)
+
+        if any(
+            raw_val is not None and parsed is None
+            for raw_val, parsed in (
+                (raw_nozzle_actual, nozzle_actual),
+                (raw_nozzle_target, nozzle_target),
+                (raw_bed_actual, bed_actual),
+                (raw_bed_target, bed_target),
+            )
+        ):
+            logger.warning(
+                "Ignoring out-of-range temperature in ~M105 response: %r",
+                raw.strip(),
+            )
+            return {
+                "nozzle": {"actual": None, "target": None},
+                "bed": {"actual": None, "target": None},
+            }
 
         return {
             "nozzle": {
-                "actual": float(nozzle_match.group(1)) if nozzle_match else None,
-                "target": float(nozzle_match.group(2)) if nozzle_match else None,
+                "actual": nozzle_actual,
+                "target": nozzle_target,
             },
             "bed": {
-                "actual": float(bed_match.group(1)) if bed_match else None,
-                "target": float(bed_match.group(2)) if bed_match else None,
+                "actual": bed_actual,
+                "target": bed_target,
             },
         }
 

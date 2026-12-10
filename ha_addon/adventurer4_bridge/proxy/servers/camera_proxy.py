@@ -21,6 +21,7 @@ logger = logging.getLogger("adventurer4.camera_proxy")
 _MAX_REQUEST_LINE_BYTES = 8192
 _MAX_HEADER_LINES = 64
 _HEADER_READ_TIMEOUT = 10.0
+_WRITE_DRAIN_TIMEOUT = 10.0
 
 _STREAM_PATHS = {"/", "/stream", "/mjpeg", "/api/v1/stream"}
 _SNAPSHOT_PATHS = {"/snapshot", "/api/v1/snapshot"}
@@ -41,7 +42,7 @@ async def _send_response(
     writer.write(raw)
     if body and not head_only:
         writer.write(body)
-    await writer.drain()
+    await asyncio.wait_for(writer.drain(), timeout=_WRITE_DRAIN_TIMEOUT)
 
 
 def _resolve_endpoint(target: str) -> str | None:
@@ -202,16 +203,16 @@ async def handle_camera_client(
             if writer.is_closing():
                 break
             writer.write(chunk)
-            await writer.drain()
+            await asyncio.wait_for(writer.drain(), timeout=_WRITE_DRAIN_TIMEOUT)
 
-    except (ConnectionResetError, BrokenPipeError, asyncio.CancelledError, OSError):
+    except (ConnectionResetError, BrokenPipeError, asyncio.CancelledError, asyncio.TimeoutError, OSError):
         pass
     except Exception as exc:
         logger.debug("Camera proxy connection error for %s: %s", addr, exc)
     finally:
         try:
             writer.close()
-            await writer.wait_closed()
+            await asyncio.wait_for(writer.wait_closed(), timeout=2.0)
         except Exception:
             pass
         logger.debug("Camera proxy client disconnected: %s", addr)

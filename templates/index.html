@@ -913,9 +913,10 @@
     function toggleApiKeyBar(forceOpen = null) {
       const bar = document.getElementById("api-key-bar");
       const input = document.getElementById("api-key-input");
-      const shouldOpen = forceOpen === null ? !bar.classList.contains("open") : Boolean(forceOpen);
+      const wasOpen = bar.classList.contains("open");
+      const shouldOpen = forceOpen === null ? !wasOpen : Boolean(forceOpen);
       bar.classList.toggle("open", shouldOpen);
-      if (shouldOpen) {
+      if (shouldOpen && !wasOpen) {
         input.value = getStoredApiKey();
         input.focus();
       }
@@ -1036,12 +1037,26 @@
         if (apiKey) {
           headers["X-Api-Key"] = apiKey;
         }
-        const res = await fetch(fetchUrl, {
-          method: methodUpper,
-          headers,
-          body: fetchBody,
-        });
-        const data = await res.json();
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 8000);
+        let res;
+        let data;
+        try {
+          res = await fetch(fetchUrl, {
+            method: methodUpper,
+            headers,
+            body: fetchBody,
+            signal: controller.signal,
+          });
+          data = await res.json();
+        } catch (err) {
+          if (err && err.name === "AbortError") {
+            throw new Error("応答がタイムアウトしました");
+          }
+          throw err;
+        } finally {
+          clearTimeout(timer);
+        }
         if (res.status === 401) {
           toggleApiKeyBar(true);
           data.error = "APIキーが未設定または一致しません。上部の API Key 欄に入力して保存してください。";
@@ -1156,6 +1171,9 @@
       return -1;
     }
 
+    const STREAM_STALL_TIMEOUT_MS = 15000;
+    const SNAPSHOT_FETCH_TIMEOUT_MS = 6000;
+
     async function startFetchMjpegStream(gen) {
       stopFetchStream();
       const abort = new AbortController();
@@ -1163,8 +1181,19 @@
       const img = document.getElementById("camera-img");
       const fallback = document.getElementById("camera-fallback");
       let receivedFirstFrame = false;
+      let stalled = false;
+      let stallTimer = null;
+
+      const resetStallTimer = () => {
+        if (stallTimer) clearTimeout(stallTimer);
+        stallTimer = setTimeout(() => {
+          stalled = true;
+          try { abort.abort(); } catch (_) {}
+        }, STREAM_STALL_TIMEOUT_MS);
+      };
 
       try {
+        resetStallTimer();
         const headers = {};
         const apiKey = getStoredApiKey();
         if (apiKey) headers["X-Api-Key"] = apiKey;
@@ -1201,6 +1230,7 @@
             }
             const frameBytes = buffer.slice(0, eoi + 2);
             buffer = buffer.slice(eoi + 2);
+            resetStallTimer();
 
             const blob = new Blob([frameBytes], { type: "image/jpeg" });
             const nextUrl = URL.createObjectURL(blob);
@@ -1227,9 +1257,11 @@
           throw new Error("Stream ended");
         }
       } catch (err) {
-        if (err && err.name === "AbortError") return;
+        if (err && err.name === "AbortError" && !stalled) return;
         if (gen !== camGeneration || !cameraEnabled) return;
         startSnapshotFallback(gen, !receivedFirstFrame);
+      } finally {
+        if (stallTimer) clearTimeout(stallTimer);
       }
     }
 
@@ -1265,10 +1297,20 @@
             const headers = {};
             const apiKey = getStoredApiKey();
             if (apiKey) headers["X-Api-Key"] = apiKey;
-            const resp = await fetch(BridgeTransport.cameraSnapshotUrl(), { headers });
-            if (gen !== camGeneration || !cameraEnabled || cameraMode !== "snapshot") return;
-            if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-            const blob = await resp.blob();
+            const snapAbort = new AbortController();
+            const snapTimer = setTimeout(() => snapAbort.abort(), SNAPSHOT_FETCH_TIMEOUT_MS);
+            let blob;
+            try {
+              const resp = await fetch(BridgeTransport.cameraSnapshotUrl(), {
+                headers,
+                signal: snapAbort.signal,
+              });
+              if (gen !== camGeneration || !cameraEnabled || cameraMode !== "snapshot") return;
+              if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+              blob = await resp.blob();
+            } finally {
+              clearTimeout(snapTimer);
+            }
             if (gen !== camGeneration || !cameraEnabled || cameraMode !== "snapshot") return;
             const nextUrl = URL.createObjectURL(blob);
             const prevUrl = camSnapshotBlobUrl;
@@ -1732,18 +1774,43 @@
       drawTempChart();
     }
 
+    const TEMP_MIN_C = 0;
+    const TEMP_MAX_C = 350;
+
+    function sanitizeTemp(v) {
+      if (v === null || v === undefined || typeof v === "boolean") return null;
+      const num = Number(v);
+      if (!Number.isFinite(num) || num < TEMP_MIN_C || num > TEMP_MAX_C) return null;
+      return num;
+    }
+
+    function sanitizeTempSample(sample) {
+      if (!sample || typeof sample !== "object") return null;
+      const keys = ["nozzle_actual", "nozzle_target", "bed_actual", "bed_target"];
+      const out = { ts: sample.ts };
+      for (const k of keys) {
+        const raw = sample[k];
+        const val = sanitizeTemp(raw);
+        if (raw !== null && raw !== undefined && val === null) return null;
+        out[k] = val;
+      }
+      if (out.nozzle_actual === null && out.bed_actual === null) return null;
+      return out;
+    }
+
     function appendTempSample(nozzle, bed) {
-      if (nozzle.actual === null && bed.actual === null) return;
       const now = Date.now();
+      const sample = sanitizeTempSample({
+        ts: now,
+        nozzle_actual: nozzle.actual,
+        nozzle_target: nozzle.target,
+        bed_actual: bed.actual,
+        bed_target: bed.target,
+      });
+      if (!sample) return;
       const last = tempSamples[tempSamples.length - 1];
       if (!last || now - last.ts >= 4500) {
-        tempSamples.push({
-          ts: now,
-          nozzle_actual: nozzle.actual,
-          nozzle_target: nozzle.target,
-          bed_actual: bed.actual,
-          bed_target: bed.target,
-        });
+        tempSamples.push(sample);
         const cutoff = now - 4 * 3600 * 1000;
         while (tempSamples.length > 0 && tempSamples[0].ts < cutoff) {
           tempSamples.shift();
@@ -1758,7 +1825,7 @@
         if (!res.ok) return;
         const data = res.data;
         if (Array.isArray(data.samples)) {
-          tempSamples = data.samples;
+          tempSamples = data.samples.map(sanitizeTempSample).filter(Boolean);
           drawTempChart();
         }
       } catch (_) {}
@@ -1795,7 +1862,8 @@
       let maxTemp = 80;
       for (const s of visible) {
         for (const k of ["nozzle_actual", "nozzle_target", "bed_actual", "bed_target"]) {
-          if (typeof s[k] === "number" && s[k] > maxTemp) maxTemp = s[k];
+          const v = sanitizeTemp(s[k]);
+          if (v !== null && v > maxTemp) maxTemp = v;
         }
       }
       maxTemp = Math.ceil((maxTemp + 15) / 20) * 20;
