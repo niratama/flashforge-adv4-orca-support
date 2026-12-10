@@ -1,6 +1,6 @@
 [project]
 name = "flashforge-adv4-orca-support"
-version = "0.4.0"
+version = "0.4.1"
 description = "Local bridge server (Web UI + OctoPrint-compatible API) for Flashforge Adventurer 4 and OrcaSlicer"
 readme = "README.md"
 license = "MIT"

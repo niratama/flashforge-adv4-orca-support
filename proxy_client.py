@@ -478,6 +478,14 @@ class ProxyFlashforgeClient:
         )
         return body
 
+    def reconnect_camera(self, timeout: float | None = None) -> dict[str, Any]:
+        """Request the HA proxy to drop and reconnect its upstream camera stream."""
+        return self._request_json(
+            "POST",
+            "/api/v1/camera/reconnect",
+            timeout=timeout if timeout is not None else self.timeout,
+        )
+
     def send_file(
         self,
         filename: str,
