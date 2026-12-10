@@ -403,6 +403,49 @@ class TestBridgeServices(unittest.TestCase):
         self.assertIn(base64.b64encode("印刷が完了しました".encode("utf-8")).decode("ascii"), script_text)
         self.assertIn(base64.b64encode("test_part.gx".encode("utf-8")).decode("ascii"), script_text)
 
+    def test_temperature_history_rejects_out_of_range_samples(self) -> None:
+        hist = TemperatureHistory(retention_hours=1.0, sample_interval_seconds=1.0)
+        self.assertFalse(
+            hist.record(
+                {
+                    "connected": True,
+                    "temperatures": {
+                        "nozzle": {"actual": 0.0, "target": 0.0},
+                        "bed": {"actual": 0.0, "target": 1675435.0},
+                    },
+                },
+                now=1000.0,
+            )
+        )
+        self.assertEqual(hist.get_samples(now=1001.0), [])
+        self.assertTrue(
+            hist.record(
+                {
+                    "connected": True,
+                    "temperatures": {
+                        "nozzle": {"actual": 210.0, "target": 210.0},
+                        "bed": {"actual": 60.0, "target": 60.0},
+                    },
+                },
+                now=1002.0,
+            )
+        )
+        self.assertEqual(len(hist.get_samples(now=1003.0)), 1)
+
+    def test_local_web_ui_includes_api_key_temp_and_timeout_guards(self) -> None:
+        html = (Path(__file__).resolve().parent.parent / "templates" / "index.html").read_text(
+            encoding="utf-8"
+        )
+        for token in (
+            "if (shouldOpen && !wasOpen)",
+            "TEMP_MAX_C = 350",
+            "sanitizeTempSample",
+            "STREAM_STALL_TIMEOUT_MS",
+            "SNAPSHOT_FETCH_TIMEOUT_MS",
+            "new AbortController()",
+        ):
+            self.assertIn(token, html)
+
 
 if __name__ == "__main__":
     unittest.main()

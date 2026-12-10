@@ -14,7 +14,7 @@ from typing import Any
 
 from proxy.config import Settings, settings as default_settings
 from proxy.core.camera import CameraStreamManager
-from proxy.core.protocol import is_actively_printing
+from proxy.core.protocol import is_actively_printing, sanitize_temperature
 from proxy.core.session import PrinterSession
 
 logger = logging.getLogger("adventurer4.history")
@@ -49,8 +49,21 @@ class TemperatureHistory:
         temps = status.get("temperatures") or {}
         nozzle = temps.get("nozzle") or {}
         bed = temps.get("bed") or {}
-        nozzle_actual = nozzle.get("actual")
-        bed_actual = bed.get("actual")
+        raw_values = (
+            nozzle.get("actual"),
+            nozzle.get("target"),
+            bed.get("actual"),
+            bed.get("target"),
+        )
+        nozzle_actual, nozzle_target, bed_actual, bed_target = (
+            sanitize_temperature(v) for v in raw_values
+        )
+        if any(
+            raw_v is not None and san_v is None
+            for raw_v, san_v in zip(raw_values, (nozzle_actual, nozzle_target, bed_actual, bed_target))
+        ):
+            logger.warning("Skipping temperature history sample with out-of-range value: %r", temps)
+            return False
         if nozzle_actual is None and bed_actual is None:
             return False
 
@@ -63,9 +76,9 @@ class TemperatureHistory:
                 {
                     "ts": int(ts * 1000),
                     "nozzle_actual": nozzle_actual,
-                    "nozzle_target": nozzle.get("target"),
+                    "nozzle_target": nozzle_target,
                     "bed_actual": bed_actual,
-                    "bed_target": bed.get("target"),
+                    "bed_target": bed_target,
                 }
             )
             self._last_recorded_at = ts

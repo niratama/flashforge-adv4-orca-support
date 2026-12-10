@@ -10,6 +10,8 @@ from proxy.core.session import PrinterSession, session_manager as default_sessio
 
 logger = logging.getLogger("adventurer4.tcp_proxy")
 
+_WRITE_DRAIN_TIMEOUT = 10.0
+
 
 async def handle_client(
     client_reader: asyncio.StreamReader,
@@ -30,27 +32,27 @@ async def handle_client(
 
             if cmd.upper() == "~M601 S1":
                 client_writer.write(b"CMD M601 Received.\r\nControl Success V2.1.\r\nok\r\n")
-                await client_writer.drain()
+                await asyncio.wait_for(client_writer.drain(), timeout=_WRITE_DRAIN_TIMEOUT)
                 continue
             if cmd.upper() == "~M602":
                 client_writer.write(b"CMD M602 Received.\r\nLogout Success.\r\nok\r\n")
-                await client_writer.drain()
+                await asyncio.wait_for(client_writer.drain(), timeout=_WRITE_DRAIN_TIMEOUT)
                 break
 
             try:
                 response = await session.execute_command(cmd)
                 client_writer.write(response.encode("utf-8"))
-                await client_writer.drain()
+                await asyncio.wait_for(client_writer.drain(), timeout=_WRITE_DRAIN_TIMEOUT)
             except Exception as exc:
                 logger.error("Error proxying TCP command %r: %s", cmd, exc)
                 client_writer.write(b"echo:Command execution failed\r\nerror\r\n")
-                await client_writer.drain()
+                await asyncio.wait_for(client_writer.drain(), timeout=_WRITE_DRAIN_TIMEOUT)
     except Exception as exc:
         logger.debug("TCP proxy connection closed: %s", exc)
     finally:
         try:
             client_writer.close()
-            await client_writer.wait_closed()
+            await asyncio.wait_for(client_writer.wait_closed(), timeout=2.0)
         except Exception:
             pass
         logger.info("TCP proxy client disconnected: %s", addr)

@@ -466,6 +466,27 @@ class TestFlashforgeClient(unittest.TestCase):
         self.assertEqual(prog["layer_current"], 12)
         self.assertEqual(prog["layer_total"], 50)
 
+    def test_parse_temperatures_rejects_out_of_range_values(self) -> None:
+        bad = FlashforgeClient.parse_temperatures(
+            "CMD M105 Received.\r\nT0:0/0 B:0/1675435\r\nok\r\n"
+        )
+        self.assertEqual(
+            bad,
+            {"nozzle": {"actual": None, "target": None}, "bed": {"actual": None, "target": None}},
+        )
+
+        over = FlashforgeClient.parse_temperatures(
+            "CMD M105 Received.\r\nT0:350.5/200 B:60/60\r\nok\r\n"
+        )
+        self.assertIsNone(over["nozzle"]["actual"])
+        self.assertIsNone(over["bed"]["actual"])
+
+        boundary = FlashforgeClient.parse_temperatures(
+            "CMD M105 Received.\r\nT0:0/350 B:350/0\r\nok\r\n"
+        )
+        self.assertEqual(boundary["nozzle"], {"actual": 0.0, "target": 350.0})
+        self.assertEqual(boundary["bed"], {"actual": 350.0, "target": 0.0})
+
 
 if __name__ == "__main__":
     unittest.main()

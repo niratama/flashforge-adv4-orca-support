@@ -456,8 +456,19 @@ class BridgeController:
     # ------------------------------------------------------------------
 
     def reconnect_camera(self) -> dict[str, Any]:
+        proxy_reconnected: bool | None = None
+        if self.uses_proxy and hasattr(self.client, "reconnect_camera"):
+            try:
+                self.client.reconnect_camera()
+                proxy_reconnected = True
+            except Exception as exc:
+                logger.warning("Failed to request proxy camera reconnect: %s", exc)
+                proxy_reconnected = False
         self.camera_relay.request_reconnect()
-        return {"ok": True}
+        result: dict[str, Any] = {"ok": True}
+        if proxy_reconnected is not None:
+            result["proxy_reconnected"] = proxy_reconnected
+        return result
 
     def list_snapshots(self) -> dict[str, Any]:
         return self.snapshot_manager.to_payload()

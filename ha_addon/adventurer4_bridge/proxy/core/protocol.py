@@ -8,11 +8,18 @@ from __future__ import annotations
 
 import base64
 from dataclasses import dataclass
+import logging
+import math
 import os
 import re
 import struct
 import zlib
 from typing import Any
+
+logger = logging.getLogger("adventurer4.protocol")
+
+TEMP_MIN_C = 0.0
+TEMP_MAX_C = 350.0
 
 HEADER_MAGIC = b"\x5a\x5a\xa5\xa5"
 CHUNK_PAYLOAD_SIZE = 4096
@@ -87,22 +94,70 @@ _ORCA_TOTAL_LAYERS_RE = re.compile(
 _ORCA_HEIGHT_LINE_RE = re.compile(rb"^;HEIGHT:\s*([0-9]+(?:\.[0-9]+)?)\s*$")
 
 
+def sanitize_temperature(
+    value: Any,
+    *,
+    min_c: float = TEMP_MIN_C,
+    max_c: float = TEMP_MAX_C,
+) -> float | None:
+    """Return value as float if within [min_c, max_c], else None."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(num) or num < min_c or num > max_c:
+        return None
+    return num
+
+
 def parse_m105(raw: str) -> dict[str, dict[str, float | None]]:
-    """Parse ~M105 temperature response."""
+    """Parse ~M105 temperature response, rejecting out-of-range readings."""
     nozzle_match = re.search(
-        r"T0:\s*([0-9]+(?:\.[0-9]+)?)\s*/\s*([0-9]+(?:\.[0-9]+)?)", raw
+        r"(?<!\w)T0:\s*([0-9]+(?:\.[0-9]+)?)\s*/\s*([0-9]+(?:\.[0-9]+)?)", raw
     )
     bed_match = re.search(
-        r"B:\s*([0-9]+(?:\.[0-9]+)?)\s*/\s*([0-9]+(?:\.[0-9]+)?)", raw
+        r"(?<!\w)B:\s*([0-9]+(?:\.[0-9]+)?)\s*/\s*([0-9]+(?:\.[0-9]+)?)", raw
     )
+    raw_nozzle_actual = nozzle_match.group(1) if nozzle_match else None
+    raw_nozzle_target = nozzle_match.group(2) if nozzle_match else None
+    raw_bed_actual = bed_match.group(1) if bed_match else None
+    raw_bed_target = bed_match.group(2) if bed_match else None
+
+    nozzle_actual = sanitize_temperature(raw_nozzle_actual)
+    nozzle_target = sanitize_temperature(raw_nozzle_target)
+    bed_actual = sanitize_temperature(raw_bed_actual)
+    bed_target = sanitize_temperature(raw_bed_target)
+
+    if any(
+        raw_val is not None and parsed is None
+        for raw_val, parsed in (
+            (raw_nozzle_actual, nozzle_actual),
+            (raw_nozzle_target, nozzle_target),
+            (raw_bed_actual, bed_actual),
+            (raw_bed_target, bed_target),
+        )
+    ):
+        logger.warning(
+            "Ignoring out-of-range temperature in ~M105 response: %r",
+            raw.strip(),
+        )
+        # Treat the entire reading as untrusted if any field was corrupted
+        # (e.g., printer boot-up returning T0:0/0 B:0/1675435).
+        return {
+            "nozzle": {"actual": None, "target": None},
+            "bed": {"actual": None, "target": None},
+        }
+
     return {
         "nozzle": {
-            "actual": float(nozzle_match.group(1)) if nozzle_match else None,
-            "target": float(nozzle_match.group(2)) if nozzle_match else None,
+            "actual": nozzle_actual,
+            "target": nozzle_target,
         },
         "bed": {
-            "actual": float(bed_match.group(1)) if bed_match else None,
-            "target": float(bed_match.group(2)) if bed_match else None,
+            "actual": bed_actual,
+            "target": bed_target,
         },
     }
 

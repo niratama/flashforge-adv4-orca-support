@@ -66,7 +66,7 @@ def percent_to_speed_level(percent: int) -> int:
 
 AGENT_ID = "flashforge_adv4"
 AGENT_NAME = "Flashforge Adventurer 4"
-AGENT_VERSION = "0.4.0"
+AGENT_VERSION = "0.4.1"
 AGENT_DESCRIPTION = "Native TCP 8899 printer agent for Flashforge Adventurer 4."
 DEFAULT_MODEL_ID = "Flashforge Adventurer 4 Series"
 

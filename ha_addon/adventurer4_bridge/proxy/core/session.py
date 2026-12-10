@@ -105,7 +105,7 @@ class PrinterSession:
                     pass
 
             self._writer.write(b"~M601 S1\r\n")
-            await self._writer.drain()
+            await asyncio.wait_for(self._writer.drain(), timeout=5.0)
             resp = await asyncio.wait_for(self._reader.readuntil(b"ok\r\n"), timeout=5.0)
             text = resp.decode("utf-8", errors="replace").strip()
             logger.debug("M601 handshake response: %s", text)
@@ -127,7 +127,7 @@ class PrinterSession:
         if writer is not None:
             try:
                 writer.close()
-                await writer.wait_closed()
+                await asyncio.wait_for(writer.wait_closed(), timeout=2.0)
             except Exception:
                 pass
 
@@ -137,7 +137,7 @@ class PrinterSession:
         logger.info("Session idle timeout reached; sending ~M602...")
         try:
             self._writer.write(b"~M602\r\n")
-            await self._writer.drain()
+            await asyncio.wait_for(self._writer.drain(), timeout=2.0)
             if self._reader is not None:
                 await asyncio.wait_for(self._reader.readuntil(b"ok\r\n"), timeout=2.0)
         except Exception as exc:
@@ -176,7 +176,7 @@ class PrinterSession:
                 await self._connect_internal()
                 assert self._writer is not None and self._reader is not None
                 self._writer.write(clean_cmd.encode("utf-8"))
-                await self._writer.drain()
+                await asyncio.wait_for(self._writer.drain(), timeout=timeout)
                 resp = await asyncio.wait_for(
                     self._reader.readuntil(b"ok\r\n"), timeout=timeout
                 )
@@ -336,7 +336,7 @@ class PrinterSession:
                 await self._connect_internal()
                 assert self._writer is not None and self._reader is not None
                 self._writer.write(b"~M661\r\n")
-                await self._writer.drain()
+                await asyncio.wait_for(self._writer.drain(), timeout=10.0)
                 await asyncio.wait_for(self._reader.readuntil(b"ok\r\n"), timeout=10.0)
                 header = await asyncio.wait_for(self._reader.readexactly(8), timeout=10.0)
                 magic, count = struct.unpack(">4sI", header)
@@ -365,7 +365,7 @@ class PrinterSession:
                 await self._connect_internal()
                 assert self._writer is not None and self._reader is not None
                 self._writer.write(f"~M662 {norm_path}\r\n".encode("utf-8"))
-                await self._writer.drain()
+                await asyncio.wait_for(self._writer.drain(), timeout=10.0)
                 header_txt = await asyncio.wait_for(self._reader.readuntil(b"ok\r\n"), timeout=10.0)
                 if b"error" in header_txt.lower():
                     self._reset_idle_timer()
@@ -425,7 +425,7 @@ class PrinterSession:
                     else:
                         payload = chunk
                     self._writer.write(payload)
-                    await self._writer.drain()
+                    await asyncio.wait_for(self._writer.drain(), timeout=15.0)
                     if mode in {"packet", "trailer"}:
                         await asyncio.wait_for(self._reader.readuntil(b"ok\r\n"), timeout=10.0)
                     else:
