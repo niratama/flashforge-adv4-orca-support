@@ -131,3 +131,13 @@ OrcaSlicer の「Send print job」ダイアログにある `Timelapse: On / Off`
 - [ ] **UI 統合**: `Adventurer 4` タブ（`Pages`）および [templates/index.html](./templates/index.html) にタイムラプス一覧・プレビュー／保存・削除 UI を追加する
 - [ ] **（任意調査）本体ネイティブ機能の検証**: FlashPrint 送信時にタイムラプス関連の TCP `8899` コマンドや `.gx` ヘッダフラグが存在するか [scripts/tcp_proxy.py](./scripts/tcp_proxy.py) で確認する
 
+---
+
+## 機能拡張 TODO: 予熱時間の推定・残り予熱時間表示
+
+現在のベッド／ノズル実測温度（`~M105`、待機時は室温・庫内温度の代理値）と過去の昇温カーブから、印刷開始前の予熱予測時間および予熱中の残り時間を推定・表示する。
+
+- [ ] **昇温ログ収集・モデル化（`bridge_services.py` / HA アドオン）**: `BackgroundMonitor` の温度推移からベッド／ノズルの実測昇温速度（低温域の線形近似＋高温域の放熱鈍化モデル）を記録・更新する
+- [ ] **開始前・予熱中の推定 API**: `bed.actual` / `nozzle.actual` と目標温度から `max(ベッド昇温時間, ノズル昇温時間) + 固定時間（ホーミング・パージ等）` を算出し、予熱中は実測 `ΔT / Δt` の移動平均で残り予熱時間をリアルタイム補正してステータス API に含める
+- [ ] **UI / CLI 表示**: `Adventurer 4` タブ・HA Web UI・`scripts/adv4_cli.py` に予熱予測時間／残り予熱時間を表示する
+

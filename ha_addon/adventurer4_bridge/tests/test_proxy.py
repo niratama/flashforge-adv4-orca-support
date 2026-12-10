@@ -82,6 +82,24 @@ class TestHAProxyCoreAndTcp(unittest.IsolatedAsyncioTestCase):
         body2 = gx2[struct.unpack_from("<I", gx2, 0x14)[0] :]
         self.assertEqual(body2, body)
 
+    async def test_wrap_gcode_folds_g92_extrusion_resets(self) -> None:
+        from proxy.core.protocol import wrap_gcode_as_gx
+        import struct
+
+        gcode = (
+            b"M82\n"
+            b"G1 X10 Y10 E20\n"
+            b"G1 E16 F1500\n"
+            b"G92 E0\n"
+            b"G1 E4 F1200\n"
+            b"G1 X20 Y20 E10\n"
+        )
+        gx = wrap_gcode_as_gx(gcode)
+        body = gx[struct.unpack_from("<I", gx, 0x14)[0] :]
+        self.assertIn(b"; folded: G92 E0\n", body)
+        self.assertIn(b"G1 E20.00000 F1200\n", body)
+        self.assertIn(b"G1 X20 Y20 E26.00000\n", body)
+
     async def test_web_ui_asset_exists_and_uses_ingress_safe_relative_paths(self) -> None:
         index_html = (ADDON_ROOT / "proxy" / "web" / "index.html").read_text(encoding="utf-8")
         self.assertIn("./api/v1/status", index_html)

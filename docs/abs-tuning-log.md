@@ -41,6 +41,7 @@ Linux 版 OrcaSlicer CLI（`orca-slicer`）と `scripts/adv4_cli.py` を用い�
 | **overhang2** | `overhang` | `runs/20261206_161836_abs_overhang2` | `iter3` に以下を追加：<br>・`close_fan_the_first_x_layers`: `4` / `full_fan_speed_layer`: `5`<br>・`overhang_fan_speed`: `35`<br>・`brim_width`: `6` | **造形完了・大幅改善（約 31 分 12 秒）**<br>・**角の反り・浮きが完全に解消**し底面が端までフラットに密着。<br>・20 mm ブリッジ裏面も前回より引き締まり改善。<br>・ブリム最外周 1〜2 周がパージ不足で浮く傾向あり（本体には無影響）。 |
 | **cube1** | `cube` (20mm) | `runs/20261206_170526_abs_cube` | `overhang2` に `skirt_loops=1`, `brim_width=4` を追加 | **1層目で剥離して失敗**<br>・`skirt_loops=1` の未定着糸が角に巻き込まれ、ノズルが引っ掛けて引き剥がし。 |
 | **cube2** | `cube` (20mm) | `runs/20261206_171829_abs_cube2` | `overhang2` と完全同一（`skirt_loops=0`, `brim_width=6`） | **1層目で剥離して失敗（もじゃもじゃ）**<br>・G-code 構造は `overhang2` と同一。連続 ABS 出力による PEI 中央の油膜・被膜と、外周ブリム浮きが小面積（20×20 mm）の本体ごと巻き込んだと判断。 |
+| **cube3** | `cube` (20mm) | `runs/20261210_120218_abs_cube3` | `Adv4 0.4mm ABS Tuned` ＋ **新マシン開始 G-code（120 mm 往復パージ `E22`）** | **造形完了・極めて良好（約 33 分 15 秒）**<br>・**パージ往路の最初の約 90 mm（約 `E9` 分）が空打ち**で、残り 30 mm〜復路 120 mm（`E12 → E22`）で安定吐出（旧 `E8` パージでは完全に不足していたことが実測で裏付けられた）。<br>・ブリム最外周の 1 周目から浮き・欠けゼロで完璧に密着、キューブ外壁・天面・角とも反りゼロで非常に美しい仕上がり。<br>・**ノギス実測: X `20.0 mm` / Y（奥行き）`19.9 mm` / Z `20.0 mm`（ABS 収縮を含めて極めて高精度）。** |
 
 ---
 

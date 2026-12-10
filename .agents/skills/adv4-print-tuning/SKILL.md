@@ -39,6 +39,7 @@ Use `scripts/adv4_cli.py` together with `orca-slicer` CLI to run an iterative
    - `cube`: 20×20×20 mm walls, seams, ringing, and dimensional accuracy test
    - `overhang`: 20 mm bridge + stepped overhang cooling test
    - `first-layer`: 60×60×0.2 mm first-layer adhesion, squish, and flow test
+   - `bed-level`: 9-point (3×3) bed leveling grid (25×25×0.2 mm patches across 175×155 mm)
 
 3. **Run initial slice** (creates an isolated `runs/<timestamp>_<tag>/` record):
    ```bash
