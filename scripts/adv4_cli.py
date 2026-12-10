@@ -665,9 +665,17 @@ def generate_test_stl(kind: str, out_path: Path, first_layer_height: float = 0.2
         _add_box(tris, -30.0, -30.0, 0.0, 30.0, 30.0, h)
         dims = [60.0, 60.0, h]
         desc = f"60x60x{h:g}mm first-layer adhesion/flow patch"
+    elif kind == "bed-level":
+        h = max(0.1, float(first_layer_height))
+        half = 12.5  # 25x25mm patch per point
+        for cx in (-75.0, 0.0, 75.0):
+            for cy in (-65.0, 0.0, 65.0):
+                _add_box(tris, cx - half, cy - half, 0.0, cx + half, cy + half, h)
+        dims = [175.0, 155.0, h]
+        desc = f"9-point (3x3) bed leveling test grid (25x25x{h:g}mm patches, 175x155mm span)"
     else:
         raise CliError(
-            f"Unknown test model kind '{kind}' (choose: retraction, cube, overhang, first-layer)"
+            f"Unknown test model kind '{kind}' (choose: retraction, cube, overhang, first-layer, bed-level)"
         )
 
     _write_binary_stl(out_path, tris, f"adv4_cli test-model: {kind}")
@@ -1804,7 +1812,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_test.add_argument(
         "--kind",
         default="retraction",
-        choices=["retraction", "cube", "overhang", "first-layer"],
+        choices=["retraction", "cube", "overhang", "first-layer", "bed-level"],
         help="Calibration shape (default: retraction)",
     )
     p_test.add_argument("--out", help="Output STL file path")

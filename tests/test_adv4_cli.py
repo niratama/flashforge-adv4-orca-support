@@ -183,7 +183,7 @@ class TestAdv4CliConfigAndProfiles(unittest.TestCase):
 class TestAdv4CliTestModelsAnd3mf(unittest.TestCase):
     def test_generate_all_test_stl_kinds(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            for kind in ("retraction", "cube", "overhang", "first-layer"):
+            for kind in ("retraction", "cube", "overhang", "first-layer", "bed-level"):
                 out = Path(tmp) / f"{kind}.stl"
                 info = adv4_cli.generate_test_stl(kind, out)
                 self.assertTrue(out.is_file())
